@@ -5,8 +5,8 @@ pub mod journal;
 pub mod lease;
 
 pub use approval::{
-    classify_action, ApprovalDecision, ApprovalError, ApprovalManager, ApprovalStatus,
-    ApprovalTicket, RiskDecision,
+    classify_action, is_safe_web_url, ApprovalDecision, ApprovalError, ApprovalManager,
+    ApprovalStatus, ApprovalTicket, RiskDecision,
 };
 pub use journal::{redact_event_payload, JournalEntry, JournalStore, TaskRecord};
 pub use lease::{LeaseError, LeaseManager, LeaseMode};
