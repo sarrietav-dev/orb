@@ -1,0 +1,345 @@
+{
+  "timestamp": "2026-12-22T05:29:42Z",
+  "hyprland_instance": "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_1797438467_704470580",
+  "hyprland_provider": "lua",
+  "original_workspace": 3,
+  "temp_workspace": 9,
+  "a11y_bus": {
+    "address": "unix:path=/run/user/1000/at-spi/bus_0",
+    "is_enabled": "(<false>,)",
+    "screen_reader_enabled": "ERR: Error: GDBus.Error:org.freedesktop.DBus.Error.InvalidArgs: No such property “ScreenReaderEnabled”\n(According to introspection data, you need to pass 'ss')",
+    "env_GTK_A11Y": "",
+    "env_QT_ACCESSIBILITY": ""
+  },
+  "hypruse_readonly_smoke": {
+    "ok": true,
+    "server_info": {
+      "name": "hypruse",
+      "version": "0.17.0"
+    },
+    "readonly_tools": [
+      "desktop",
+      "screenshot",
+      "zoom",
+      "ui",
+      "marks",
+      "binds",
+      "wait_for"
+    ],
+    "desktop_state_preview": "{\"monitors\":[{\"name\":\"HDMI-A-1\",\"geometry\":[0,0,1920,1080],\"scale\":1,\"focused\":true,\"active_workspace\":3}],\"workspaces\":[{\"id\":1,\"name\":\"1\",\"monitor\":\"HDMI-A-1\",\"windows\":1,\"visible\":false},{\"id\":2,\"name\":\"2\",\"monitor\":\"HDMI-A-1\",\"windows\":1,\"visible\":false},{\"id\":3,\"name\":\"3\",\"monitor\":\"HDMI-A-1\",\"windows\":1,\"visible\":true},{\"id\":4,\"name\":\"4\",\"monitor\":\"HDMI-A-1\",\"windows\":1,\"visible\":false},{\"id\":5,\"name\":\"5\",\"monitor\":\"HDMI-A-1\",\"windows\":1,\"visible\":false},{\"id\":\"special:qconsole\",\"name\":\"sp",
+    "screenshot_file_mode_preview": "[{'text': 'screenshot saved, read this file to view the screen: /run/user/1000/hypruse/shot-1797917383350-000000.jpeg', 'type': 'text'}, {'text': '{\"shot\":\"s1\",\"target\":\"monitor\",\"monitor\":\"HDMI-A-1\",\"geometry\":[0,0,1920,1080],\"image\":[1920,1080],\"format\":\"jpeg\",\"scale\":1.0,\"path\":\"/run/user/1000/hypruse/shot-1797917383350-000000.jpeg\"}', 'type': 'text'}]"
+  },
+  "probes": {
+    "gtk3_wayland_default": {
+      "ok": true,
+      "backend": "wayland",
+      "xwayland": false,
+      "a11y_env": {},
+      "unicode_sent": "hola ñ á é í ó ú ü Ñ ¿¡",
+      "unicode_received": "hola ñ á é í ó ú ü Ñ ¿¡",
+      "unicode_exact_match": true,
+      "wtype_ok": true,
+      "wtype_err": "",
+      "visible_click_tested": false,
+      "visible_click_coords": null,
+      "visible_click_ok": false,
+      "button_clicks": 0,
+      "atspi_entry": {
+        "apps_count": 5,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed",
+          "gtk_probe_wayland_default.py"
+        ],
+        "focused": []
+      },
+      "atspi_password": {
+        "apps_count": 5,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed",
+          "gtk_probe_wayland_default.py"
+        ],
+        "focused": []
+      },
+      "atspi_button": {
+        "apps_count": 5,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed",
+          "gtk_probe_wayland_default.py"
+        ],
+        "focused": []
+      }
+    },
+    "gtk3_wayland_a11y": {
+      "ok": true,
+      "backend": "wayland",
+      "xwayland": false,
+      "a11y_env": {
+        "GTK_A11Y": "atspi",
+        "NO_AT_BRIDGE": "0"
+      },
+      "unicode_sent": "hola ñ á é í ó ú ü Ñ ¿¡",
+      "unicode_received": "hola ñ á é í ó ú ü Ñ ¿¡",
+      "unicode_exact_match": true,
+      "wtype_ok": true,
+      "wtype_err": "",
+      "visible_click_tested": true,
+      "visible_click_coords": [
+        960,
+        155
+      ],
+      "visible_click_ok": true,
+      "button_clicks": 1,
+      "atspi_entry": {
+        "apps_count": 5,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed",
+          "gtk_probe_wayland_a11y.py"
+        ],
+        "focused": []
+      },
+      "atspi_password": {
+        "apps_count": 5,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed",
+          "gtk_probe_wayland_a11y.py"
+        ],
+        "focused": []
+      },
+      "atspi_button": {
+        "apps_count": 5,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed",
+          "gtk_probe_wayland_a11y.py"
+        ],
+        "focused": []
+      }
+    },
+    "gtk3_xwayland_a11y": {
+      "ok": true,
+      "backend": "x11",
+      "xwayland": true,
+      "a11y_env": {
+        "GTK_A11Y": "atspi",
+        "NO_AT_BRIDGE": "0"
+      },
+      "unicode_sent": "hola ñ á é í ó ú ü Ñ ¿¡",
+      "unicode_received": "1234546474849404-4=",
+      "unicode_exact_match": false,
+      "wtype_ok": true,
+      "wtype_err": "",
+      "visible_click_tested": false,
+      "visible_click_coords": null,
+      "visible_click_ok": false,
+      "button_clicks": 0,
+      "atspi_entry": {
+        "apps_count": 5,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed",
+          "gtk_probe_x11_a11y.py"
+        ],
+        "focused": []
+      },
+      "atspi_password": {
+        "apps_count": 5,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed",
+          "gtk_probe_x11_a11y.py"
+        ],
+        "focused": []
+      },
+      "atspi_button": {
+        "apps_count": 5,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed",
+          "gtk_probe_x11_a11y.py"
+        ],
+        "focused": []
+      }
+    },
+    "qt6_default": {
+      "ok": true,
+      "a11y_env": {},
+      "xwayland": false,
+      "unicode_sent": "hola ñ á é í ó ú ü Ñ ¿¡",
+      "unicode_received": "hola ñ á é í ó ú ü Ñ ¿¡",
+      "unicode_exact_match": true,
+      "atspi_entry": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      },
+      "atspi_password": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      },
+      "atspi_button": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      }
+    },
+    "qt6_a11y": {
+      "ok": true,
+      "a11y_env": {
+        "QT_ACCESSIBILITY": "1"
+      },
+      "xwayland": false,
+      "unicode_sent": "hola ñ á é í ó ú ü Ñ ¿¡",
+      "unicode_received": "hola ñ á é í ó ú ü Ñ ¿¡",
+      "unicode_exact_match": true,
+      "atspi_entry": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      },
+      "atspi_password": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      },
+      "atspi_button": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      }
+    },
+    "chromium_default": {
+      "ok": true,
+      "force_renderer_accessibility": false,
+      "xwayland": false,
+      "atspi_text_input": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      },
+      "atspi_password_input": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      }
+    },
+    "chromium_force_a11y": {
+      "ok": true,
+      "force_renderer_accessibility": true,
+      "xwayland": false,
+      "atspi_text_input": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      },
+      "atspi_password_input": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      }
+    },
+    "terminal_foot": {
+      "ok": true,
+      "terminal": "foot",
+      "atspi_term": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      },
+      "text_received": "echo-ok",
+      "ctrl_d_closed_cleanly": true
+    },
+    "terminal_foot_nvim": {
+      "ok": true,
+      "terminal": "foot+nvim",
+      "atspi_nvim": {
+        "apps_count": 4,
+        "apps": [
+          "xdg-desktop-portal-gtk",
+          "superwhisper-indicator",
+          "Unnamed",
+          "Unnamed"
+        ],
+        "focused": []
+      }
+    }
+  }
+}
