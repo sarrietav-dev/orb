@@ -5,6 +5,8 @@ import { join } from "node:path";
 import {
   OMARCHY_AGENT_STRATEGIES,
   type DiscoveredAgent,
+  type OllamaModelInfo,
+  type OllamaStatus,
   type OmarchyAgentId,
 } from "./types.ts";
 
@@ -39,7 +41,6 @@ function readOmarchyDefault(): { agent: string | null; localModel: string | null
 function probeBinary(binary: string): { path: string | null; version: string | null } {
   const binPath = runQuiet("which", [binary], 1500);
   if (!binPath) return { path: null, version: null };
-  // Avoid triggering mise auto-install shims by checking version with a short timeout
   const ver = runQuiet(binPath, ["--version"], 4000);
   return { path: binPath, version: ver ? ver.split("\n")[0].trim() : null };
 }
@@ -52,12 +53,48 @@ function resolveAccountHome(omarchyId: OmarchyAgentId, envName: string | null): 
   return fromOmarchy && fromOmarchy.length > 0 ? fromOmarchy : null;
 }
 
+function probeOllama(): OllamaStatus {
+  const binPath = runQuiet("which", ["ollama"], 1500);
+  if (!binPath) return { installed: false, version: null, models: [] };
+  const ver = runQuiet(binPath, ["--version"], 3000);
+  const listOut = runQuiet(binPath, ["list"], 4000) ?? "";
+  const models: OllamaModelInfo[] = [];
+  for (const line of listOut.split("\n").slice(1)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 4) continue;
+    const name = parts[0];
+    const size = `${parts[2]} ${parts[3]}`;
+    const showOut = runQuiet(binPath, ["show", name], 4000) ?? "";
+    const caps: string[] = [];
+    let inCaps = false;
+    for (const sLine of showOut.split("\n")) {
+      if (sLine.trim() === "Capabilities") { inCaps = true; continue; }
+      if (inCaps) {
+        if (/^\s{2}\S/.test(sLine) && !sLine.startsWith("    ")) break;
+        const tok = sLine.trim().split(/\s+/)[0];
+        if (tok && ["completion", "tools", "thinking", "vision", "embedding"].includes(tok)) {
+          caps.push(tok);
+        }
+      }
+    }
+    models.push({
+      name,
+      size,
+      capabilities: caps,
+      visionCapable: caps.includes("vision"),
+      toolsCapable: caps.includes("tools"),
+    });
+  }
+  return { installed: true, version: ver, models };
+}
+
 export interface DiscoveryReport {
   omarchyDefaultAgent: string | null;
   omarchyLocalModel: string | null;
   orbOverride: string | null;
   selected: DiscoveredAgent | null;
   selectionReason: string;
+  ollama: OllamaStatus;
   agents: DiscoveredAgent[];
 }
 
@@ -72,6 +109,8 @@ export function discoverOmarchyAgents(orbOverride = process.env.ORB_AGENT ?? nul
     const accountHome = installed ? resolveAccountHome(omarchyId, meta.accountHomeEnv) : null;
     agents.push({
       omarchyId,
+      displayName: meta.displayName,
+      archPackage: meta.archPackage,
       strategy: meta.strategy,
       binary: meta.binary,
       installed,
@@ -88,13 +127,16 @@ export function discoverOmarchyAgents(orbOverride = process.env.ORB_AGENT ?? nul
 
   agents.sort((a, b) => a.rank - b.rank);
 
-  const usable = (a: DiscoveredAgent) => a.installed && a.strategy !== "unsupported-tui-only";
+  const tierReady = (a: DiscoveredAgent) =>
+    a.installed &&
+    a.strategy !== "unsupported-tui-only" &&
+    a.strategy !== "headless-jsonl-candidate";
 
   let selected: DiscoveredAgent | null = null;
   let selectionReason = "no supported agent installed";
 
   if (orbOverride) {
-    const match = agents.find((a) => a.omarchyId === orbOverride && usable(a));
+    const match = agents.find((a) => a.omarchyId === orbOverride && tierReady(a));
     if (match) {
       selected = match;
       selectionReason = `explicit ORB_AGENT=${orbOverride}`;
@@ -102,7 +144,7 @@ export function discoverOmarchyAgents(orbOverride = process.env.ORB_AGENT ?? nul
   }
 
   if (!selected && defaultAgent) {
-    const match = agents.find((a) => a.omarchyId === defaultAgent && usable(a));
+    const match = agents.find((a) => a.omarchyId === defaultAgent && tierReady(a));
     if (match) {
       selected = match;
       selectionReason = `matches omarchy default agent (${defaultAgent})`;
@@ -110,7 +152,7 @@ export function discoverOmarchyAgents(orbOverride = process.env.ORB_AGENT ?? nul
   }
 
   if (!selected) {
-    const fallback = agents.find(usable) ?? null;
+    const fallback = agents.find(tierReady) ?? null;
     if (fallback) {
       selected = fallback;
       selectionReason = `ranked fallback (${fallback.omarchyId} -> ${fallback.strategy})`;
@@ -123,11 +165,11 @@ export function discoverOmarchyAgents(orbOverride = process.env.ORB_AGENT ?? nul
     orbOverride,
     selected,
     selectionReason,
+    ollama: probeOllama(),
     agents,
   };
 }
 
 if (import.meta.main) {
-  const report = discoverOmarchyAgents();
-  console.log(JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(discoverOmarchyAgents(), null, 2));
 }

@@ -1,0 +1,42 @@
+{
+  "timestamp": "2026-12-22T05:51:00Z",
+  "omp_v19_8_6": {
+    "acp_init_ok": true,
+    "protocolVersion": 1,
+    "agentCapabilities": {
+      "loadSession": true,
+      "mcpCapabilities": { "http": true, "sse": true },
+      "promptCapabilities": { "embeddedContext": true, "image": true },
+      "sessionCapabilities": { "list": {}, "fork": {}, "resume": {}, "close": {} }
+    },
+    "steering_supported": true,
+    "rpc_get_state_ok": true,
+    "rpc_default_model": "ollama/qwen3-4b-64k:latest",
+    "rpc_model_supports_tools": true,
+    "rpc_model_input": ["text"],
+    "rpc_no_tools_dumpTools_count": 0
+  },
+  "cursor_agent_2026_12_15": {
+    "status": "Not logged in",
+    "supports_stream_json": true,
+    "mcp_config": ".cursor/mcp.json or ~/.cursor/mcp.json (requires mcp enable)",
+    "notes": "No verified --tools \"\" or --strict-mcp-config equivalent observed in CLI help."
+  },
+  "crush_v1_1_0": {
+    "non_interactive": "crush run [prompt...] [--flags]",
+    "notes": "No JSON event stream or strict MCP isolation flag verified in top-level run help."
+  },
+  "dsh_0_3_0_rc_4": {
+    "headless_command": "dsh --profile headless [options] [task...]",
+    "supports_json_events": true,
+    "supports_session_id": true,
+    "supports_permission_mode": true,
+    "notes": "Correction: dsh ships a headless JSON profile (not web-only as earlier assumed from omarchy-agent)."
+  },
+  "ollama_0_40_19": {
+    "installed_models": ["qwen3-4b-64k:latest", "qwen3:4b"],
+    "qwen3_4b_capabilities": ["completion", "tools", "thinking"],
+    "vision_capable": false,
+    "endpoint": "http://127.0.0.1:11434/v1"
+  }
+}

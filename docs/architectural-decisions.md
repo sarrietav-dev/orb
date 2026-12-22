@@ -52,6 +52,7 @@ All decisions below are grounded in empirical Phase 0 evidence captured on **202
   - `pi` (`1.10.0`) is the only agent guaranteed installed on every Omarchy system (base package).
   - `claude 2.1.353` passed 5/5 end-to-end checks (`--tools ""`, `--strict-mcp-config`, inline MCP PNG vision, `--resume`, `734 ms` SIGTERM abort).
   - `opencode v2.6.6` passed end-to-end (`OPENCODE_CONFIG_DIR`, Code Mode MCP, `3 ms` interrupt ack, permission API, inline & file PNG vision).
-  - `opencode acp`, `copilot --acp`, and `agy acp` all passed ACP `protocolVersion: 1` `initialize` advertising `loadSession: true`, `promptCapabilities.image: true`, and `mcpCapabilities.http: true`.
+  - `opencode acp`, `copilot --acp`, `agy acp`, and `omp --mode=acp` all passed ACP `protocolVersion: 1` `initialize` advertising `loadSession: true`, `promptCapabilities.image: true`, and `mcpCapabilities.http: true`.
+  - `omp --mode=rpc --no-tools` passed `get_state` with `dumpTools: []` pre-wired to local `ollama/qwen3-4b-64k:latest` (`tools: true`, `vision: false`). `dsh` was found to have `dsh --profile headless --json`.
   - `pi --mode rpc` passed `get_state` (auth-gated on this host: `pi auth check` returned `not_ready`), and `codex app-server` passed `initialize` (prefer `app-server` over `exec --json`, which rejects interactive approvals).
 - **Consequences**: Host discovery checks **both** binary presence and auth/model readiness (respecting `omarchy-agent-account-home` for `claude`/`codex`/`grok`), and Android stays completely agnostic to which backend runs on Omarchy. See [agent-strategies.md](agent-strategies.md).
