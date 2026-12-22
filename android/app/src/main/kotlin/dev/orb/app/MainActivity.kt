@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.Surface
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,11 +14,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import dev.orb.control.OrbControlClient
 import dev.orb.gliff.GliffKeyMapper
 import dev.orb.gliff.GliffSessionClient
@@ -131,6 +135,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.attributes.layoutInDisplayCutoutMode =
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         store = KeyStoreCredentialStore(this)
         deviceId = "android-" + android.os.Build.MODEL.filter { it.isLetterOrDigit() || it == '-' }.ifBlank { "device" }
         modifierSnapshot = modifierState.snapshot()
@@ -207,6 +213,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             OrbTheme {
+                LaunchedEffect(showAddHost) {
+                    applySystemBarsMode(!showAddHost)
+                }
                 val prof = activeProfile
                 if (showAddHost || prof == null) {
                     AddComputerScreen(
@@ -560,6 +569,24 @@ class MainActivity : ComponentActivity() {
         val surf = currentSurface
         if (!showAddHost && prof != null && surf != null && gliffClient == null) {
             connectSession(prof, surf)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applySystemBarsMode(!showAddHost)
+        }
+    }
+
+    private fun applySystemBarsMode(immersive: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (immersive) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 

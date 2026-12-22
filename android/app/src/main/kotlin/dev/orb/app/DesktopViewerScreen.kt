@@ -229,15 +229,6 @@ fun DesktopViewerScreen(
         val density = LocalDensity.current
         val vwPx = with(density) { maxWidth.toPx() }
         val vhPx = with(density) { maxHeight.toPx() }
-        LaunchedEffect(vwPx, vhPx) {
-            transform = transform.copy(viewportWidth = vwPx, viewportHeight = vhPx)
-        }
-
-        val baseRect = transform.baseFitRect
-        val baseW = with(density) { baseRect.width.toDp() }
-        val baseH = with(density) { baseRect.height.toDp() }
-        val baseX = baseRect.left.roundToInt()
-        val baseY = baseRect.top.roundToInt()
 
         // Hidden focusable IME proxy anchored inside the activity hierarchy (never an OS IME service)
         AndroidView(
@@ -256,12 +247,29 @@ fun DesktopViewerScreen(
             },
         )
 
-        // Interactive desktop video surface + manual gesture layer
-        Box(
+        // Interactive desktop video surface + manual gesture layer inside safeDrawing bounds
+        // (keeps desktop top bar/tabs away from system bars and camera cutouts; never squished by IME).
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .clipToBounds()
-                .pointerInput(Unit) {
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .clipToBounds(),
+        ) {
+            val videoVpW = with(density) { maxWidth.toPx() }
+            val videoVpH = with(density) { maxHeight.toPx() }
+            LaunchedEffect(videoVpW, videoVpH) {
+                transform = transform.copy(viewportWidth = videoVpW, viewportHeight = videoVpH)
+            }
+            val baseRect = transform.baseFitRect
+            val baseW = with(density) { baseRect.width.toDp() }
+            val baseH = with(density) { baseRect.height.toDp() }
+            val baseX = baseRect.left.roundToInt()
+            val baseY = baseRect.top.roundToInt()
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
                     var longPressJob: Job? = null
                     var gestureActive = false
                     awaitPointerEventScope {
@@ -355,6 +363,7 @@ fun DesktopViewerScreen(
                         },
                     )
                 }
+            }
             }
         }
 
