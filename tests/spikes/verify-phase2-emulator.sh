@@ -213,7 +213,7 @@ APP_KEY_PATH="$("${ADB}" shell "run-as dev.orb.app.spike pwd" | tr -d '\r')/cach
 "${ADB}" shell settings put system accelerometer_rotation 0
 "${ADB}" shell settings put system user_rotation 1
 sleep 1.5
-"${ADB}" shell "am start -W -n dev.orb.app.spike/dev.orb.app.MainActivity --es host '127.0.0.1' --ei port ${PORT} --es user '${USER_NAME}' --es label 'Omarchy Host' --es output 'HDMI-A-1' --es fingerprint '${HOST_FP}' --es keyPath '${APP_KEY_PATH}'" >/dev/null
+"${ADB}" shell "am start -W -n dev.orb.app.spike/dev.orb.app.QaLaunchActivity --es host '127.0.0.1' --ei port ${PORT} --es user '${USER_NAME}' --es label 'Omarchy Host' --es output 'HDMI-A-1' --es fingerprint '${HOST_FP}' --es keyPath '${APP_KEY_PATH}'" >/dev/null
 sleep 4
 # Ensure emulator actually rotated to landscape via edge menu if user_rotation didn't apply to activity
 CUR_W="$("${ADB}" shell dumpsys window displays | awk -F'[=x ]' '/cur=/{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+$/){print $i; exit}}' || echo 1080)"

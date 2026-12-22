@@ -108,7 +108,7 @@ sleep 2
 
 # B. Live Omarchy stream (portrait) — quote fingerprint with single quotes so adb shell preserves +/=
 "${ADB}" shell am force-stop dev.orb.app.spike
-"${ADB}" shell "am start -W -n dev.orb.app.spike/dev.orb.app.MainActivity --es host '127.0.0.1' --ei port ${PORT} --es user '${USER_NAME}' --es label 'Omarchy Host' --es output 'HDMI-A-1' --es fingerprint '${HOST_FP}' --es keyPath '${APP_KEY_PATH}'" >/tmp/orb_am_start.log
+"${ADB}" shell "am start -W -n dev.orb.app.spike/dev.orb.app.QaLaunchActivity --es host '127.0.0.1' --ei port ${PORT} --es user '${USER_NAME}' --es label 'Omarchy Host' --es output 'HDMI-A-1' --es fingerprint '${HOST_FP}' --es keyPath '${APP_KEY_PATH}'" >/tmp/orb_am_start.log
 cat /tmp/orb_am_start.log
 sleep 5
 "${ANDROID_CLI}" screen capture -o "${MEDIA_DIR}/live-desktop-portrait.png"
