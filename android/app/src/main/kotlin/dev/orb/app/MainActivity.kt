@@ -269,7 +269,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onPointerMotion = { x, y -> gliffClient?.sendPointerMotion(x, y) },
                         onPointerButton = { b, p -> gliffClient?.sendPointerButton(b, p) },
-                        onPointerAxis = { axis, value, discrete -> gliffClient?.sendPointerAxis(axis, value, discrete) },
+                        onPointerAxis = { axis, value, discrete, stop -> gliffClient?.sendPointerAxis(axis, value, discrete, stop) },
                         onUserDesktopClick = {
                             lastUserDesktopClickMs = SystemClock.uptimeMillis()
                             val ctrl = controlClient

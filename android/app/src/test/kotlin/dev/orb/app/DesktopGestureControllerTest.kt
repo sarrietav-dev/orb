@@ -16,7 +16,7 @@ class DesktopGestureControllerTest {
         var transform = DesktopTransform(1000f, 1000f, 1904, 1072, 992)
         val motions = mutableListOf<Pair<Double, Double>>()
         val buttons = mutableListOf<Pair<Long, Boolean>>()
-        val axes = mutableListOf<Pair<GliffCborCodec.Axis, Double>>()
+        val axes = mutableListOf<Triple<GliffCborCodec.Axis, Double, Boolean>>()
         var userClicks = 0
         var drags = mutableListOf<Boolean>()
 
@@ -28,7 +28,7 @@ class DesktopGestureControllerTest {
             onUserDesktopTouch = { allowTouch },
             onPointerMotion = { x, y -> motions.add(x to y) },
             onPointerButton = { b, p -> buttons.add(b to p) },
-            onPointerAxis = { a, v, _ -> axes.add(a to v) },
+            onPointerAxis = { a, v, _, stop -> axes.add(Triple(a, v, stop)) },
             onDesktopUserClick = { userClicks++ },
             onDragStateChanged = { drags.add(it) },
         )
@@ -167,5 +167,71 @@ class DesktopGestureControllerTest {
         h.controller.onGestureMove(listOf(DesktopGestureController.Ptr(1, 260f, 220f)), 140)
         assertTrue(h.controller.trackpadX > x0)
         assertTrue(h.motions.isNotEmpty())
+    }
+
+    @Test
+    fun singleFingerSwipeUnzoomedScrollsDesktopAndSendsAxisStop() {
+        val h = Harness()
+        val vr = h.transform.videoRect
+        val cx = vr.left + vr.width / 2f
+        val cy = vr.top + vr.height / 2f
+
+        h.controller.onGestureStart(listOf(DesktopGestureController.Ptr(1, cx, cy)), 100)
+        // Swipe up (dy negative -> positive vertical axis scroll down)
+        h.controller.onGestureMove(listOf(DesktopGestureController.Ptr(1, cx, cy - 40f)), 120)
+        h.controller.onGestureMove(listOf(DesktopGestureController.Ptr(1, cx, cy - 80f)), 140)
+        h.controller.onGestureEnd(160)
+
+        assertTrue("Expected cursor positioned inside video before scroll", h.motions.isNotEmpty())
+        assertTrue("Expected no clicks on swipe", h.buttons.isEmpty())
+        val scrollEvents = h.axes.filter { !it.third && it.first == GliffCborCodec.Axis.VERTICAL }
+        assertTrue("Expected vertical scroll events", scrollEvents.isNotEmpty())
+        assertTrue("Expected positive vertical delta when swiping up", scrollEvents.all { it.second > 0.0 })
+        assertTrue("Expected axis stop=true for vertical", h.axes.any { it.first == GliffCborCodec.Axis.VERTICAL && it.third })
+        assertTrue("Expected axis stop=true for horizontal", h.axes.any { it.first == GliffCborCodec.Axis.HORIZONTAL && it.third })
+    }
+
+    @Test
+    fun singleFingerSwipeWhenZoomedPansViewportWithoutScrolling() {
+        val h = Harness()
+        h.transform = h.transform.withZoomPan(2.0f, 0f, 0f)
+        val vr = h.transform.videoRect
+        val cx = vr.left + vr.width / 2f
+        val cy = vr.top + vr.height / 2f
+
+        h.controller.onGestureStart(listOf(DesktopGestureController.Ptr(1, cx, cy)), 100)
+        h.controller.onGestureMove(listOf(DesktopGestureController.Ptr(1, cx + 40f, cy + 30f)), 120)
+        h.controller.onGestureEnd(150)
+
+        assertTrue("Expected viewport panX updated", h.transform.panX != 0f)
+        assertTrue("Expected no scroll events when zoomed", h.axes.isEmpty())
+        assertTrue("Expected no clicks when panning", h.buttons.isEmpty())
+    }
+
+    @Test
+    fun twoFingerSlow120HzScrollLatchesCumulativelyAndSendsAxisStop() {
+        val h = Harness()
+        val vr = h.transform.videoRect
+        val cy = vr.top + vr.height / 2f
+
+        h.controller.onGestureStart(
+            listOf(DesktopGestureController.Ptr(1, 400f, cy), DesktopGestureController.Ptr(2, 500f, cy)),
+            100,
+        )
+        // 10 small 4px frames simulating a 120Hz screen
+        for (i in 1..10) {
+            val y = cy + i * 4f
+            h.controller.onGestureMove(
+                listOf(DesktopGestureController.Ptr(1, 400f, y), DesktopGestureController.Ptr(2, 500f, y)),
+                100L + i * 8L,
+            )
+        }
+        assertEquals(DesktopGestureController.TwoFingerLatch.SCROLL, h.controller.currentLatch())
+        assertTrue("Expected cursor positioned before two-finger scroll", h.motions.isNotEmpty())
+        assertTrue("Expected vertical scroll events", h.axes.any { it.first == GliffCborCodec.Axis.VERTICAL && !it.third })
+
+        h.controller.onGestureEnd(200)
+        assertTrue("Expected axis stop=true for vertical", h.axes.any { it.first == GliffCborCodec.Axis.VERTICAL && it.third })
+        assertTrue("Expected no clicks on two-finger scroll", h.buttons.isEmpty())
     }
 }

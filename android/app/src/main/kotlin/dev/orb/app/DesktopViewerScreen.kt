@@ -113,7 +113,7 @@ fun DesktopViewerScreen(
     onSwitchHost: () -> Unit,
     onPointerMotion: (Double, Double) -> Unit,
     onPointerButton: (Long, Boolean) -> Unit,
-    onPointerAxis: (GliffCborCodec.Axis, Double, Int?) -> Unit,
+    onPointerAxis: (GliffCborCodec.Axis, Double, Int?, Boolean) -> Unit,
     onUserDesktopClick: () -> Unit,
     onUserDesktopTouch: () -> Boolean,
     onSetKeyboardVisible: (Boolean) -> Unit,
@@ -259,6 +259,7 @@ fun DesktopViewerScreen(
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     var longPressJob: Job? = null
+                    var gestureActive = false
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -268,22 +269,23 @@ fun DesktopViewerScreen(
                                 DesktopGestureController.Ptr(it.id.value, it.position.x, it.position.y)
                             }
                             when {
-                                event.changes.any { it.pressed && !it.previousPressed } && pressed.size == 1 -> {
+                                !gestureActive && pressed.isNotEmpty() -> {
+                                    gestureActive = true
                                     gestureController.onGestureStart(ptrs, now)
                                     longPressJob?.cancel()
-                                    longPressJob = scope.launch {
-                                        delay(490)
-                                        gestureController.onLongPressTick(SystemClock.uptimeMillis())
+                                    if (pressed.size == 1) {
+                                        longPressJob = scope.launch {
+                                            delay(490)
+                                            gestureController.onLongPressTick(SystemClock.uptimeMillis())
+                                        }
                                     }
                                 }
-                                event.changes.any { it.pressed && !it.previousPressed } && pressed.size >= 2 -> {
-                                    longPressJob?.cancel()
-                                    gestureController.onGestureMove(ptrs, now)
-                                }
                                 pressed.isNotEmpty() -> {
+                                    if (pressed.size >= 2) longPressJob?.cancel()
                                     gestureController.onGestureMove(ptrs, now)
                                 }
-                                else -> {
+                                gestureActive -> {
+                                    gestureActive = false
                                     longPressJob?.cancel()
                                     gestureController.onGestureEnd(now)
                                 }
