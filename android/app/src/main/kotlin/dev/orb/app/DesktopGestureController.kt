@@ -33,7 +33,7 @@ class DesktopGestureController(
     private val onUserDesktopTouch: () -> Boolean = { true },
     private val onPointerMotion: (x: Double, y: Double) -> Unit,
     private val onPointerButton: (button: Long, pressed: Boolean) -> Unit,
-    private val onPointerAxis: (axis: GliffCborCodec.Axis, value: Double, discrete: Int?) -> Unit,
+    private val onPointerAxis: (axis: GliffCborCodec.Axis, value: Double, discrete: Int?, stop: Boolean) -> Unit,
     private val onDesktopUserClick: () -> Unit = {},
     private val onDragStateChanged: (Boolean) -> Unit = {},
     private val touchSlopPx: Float = 16f,
@@ -42,6 +42,7 @@ class DesktopGestureController(
     private val doubleTapTimeoutMs: Long = 300L,
     private val longPressTimeoutMs: Long = 480L,
     private val trackpadSensitivity: Double = 1.4,
+    private val scrollGain: Double = 0.85,
 ) {
     enum class TwoFingerLatch { NONE, SCROLL, PINCH_ZOOM }
 
@@ -58,6 +59,8 @@ class DesktopGestureController(
     private var twoFingerLatch = TwoFingerLatch.NONE
     private var initialSpread = 0f
     private var prevSpread = 0f
+    private var initialMidX = 0f
+    private var initialMidY = 0f
     private var prevMidX = 0f
     private var prevMidY = 0f
     private var prevSingleX = 0f
@@ -66,6 +69,8 @@ class DesktopGestureController(
     private var lastTapX = 0f
     private var lastTapY = 0f
     private var twoFingerMoved = false
+    private var isSingleFingerScrolling = false
+    private var scrollCursorPositioned = false
     private var gestureBlockedByGate = false
 
     // Virtual cursor position in logical coordinates (used in trackpad mode)
@@ -103,6 +108,8 @@ class DesktopGestureController(
             hadMultiTouch = false
             twoFingerLatch = TwoFingerLatch.NONE
             twoFingerMoved = false
+            isSingleFingerScrolling = false
+            scrollCursorPositioned = false
             ensureTrackpadInit()
         } else if (pointers.size >= 2) {
             enterMultiTouch(pointers)
@@ -125,17 +132,18 @@ class DesktopGestureController(
             val midY = (p0.y + p1.y) / 2f
             val dMidX = midX - prevMidX
             val dMidY = midY - prevMidY
+            val cumMidDist = hypot((midX - initialMidX).toDouble(), (midY - initialMidY).toDouble()).toFloat()
             val spreadDelta = abs(spread - initialSpread)
             val scaleRatio = if (initialSpread > 1f) spread / initialSpread else 1f
 
-            if (hypot(dMidX.toDouble(), dMidY.toDouble()) > touchSlopPx / 2f || spreadDelta > touchSlopPx / 2f) {
+            if (cumMidDist > touchSlopPx / 2f || spreadDelta > touchSlopPx / 2f) {
                 twoFingerMoved = true
             }
 
             if (twoFingerLatch == TwoFingerLatch.NONE) {
-                if (spreadDelta >= pinchSpreadThresholdPx || abs(scaleRatio - 1f) >= pinchScaleThreshold) {
+                if (spreadDelta >= pinchSpreadThresholdPx && (spreadDelta > cumMidDist * 0.6f || abs(scaleRatio - 1f) >= pinchScaleThreshold)) {
                     twoFingerLatch = TwoFingerLatch.PINCH_ZOOM
-                } else if (hypot(dMidX.toDouble(), dMidY.toDouble()) >= touchSlopPx) {
+                } else if (cumMidDist >= touchSlopPx) {
                     twoFingerLatch = TwoFingerLatch.SCROLL
                 }
             }
@@ -147,13 +155,24 @@ class DesktopGestureController(
                     setTransform(t.withZoomPan(t.zoom * stepZoom, t.panX + dMidX, t.panY + dMidY))
                 }
                 TwoFingerLatch.SCROLL -> {
+                    if (!scrollCursorPositioned) {
+                        if (isTrackpadMode()) {
+                            onPointerMotion(trackpadX, trackpadY)
+                        } else {
+                            val logical = getTransform().screenToLogical(initialMidX, initialMidY)
+                            if (logical != null) {
+                                onPointerMotion(logical.first, logical.second)
+                            }
+                        }
+                        scrollCursorPositioned = true
+                    }
                     if (abs(dMidY) > 0.5f) {
-                        val value = (-dMidY * 0.45).toDouble()
-                        onPointerAxis(GliffCborCodec.Axis.VERTICAL, value, null)
+                        val value = (-dMidY * scrollGain).toDouble()
+                        onPointerAxis(GliffCborCodec.Axis.VERTICAL, value, null, false)
                     }
                     if (abs(dMidX) > 0.5f) {
-                        val value = (-dMidX * 0.45).toDouble()
-                        onPointerAxis(GliffCborCodec.Axis.HORIZONTAL, value, null)
+                        val value = (-dMidX * scrollGain).toDouble()
+                        onPointerAxis(GliffCborCodec.Axis.HORIZONTAL, value, null, false)
                     }
                 }
                 TwoFingerLatch.NONE -> Unit
@@ -183,6 +202,20 @@ class DesktopGestureController(
             } else if (getTransform().zoom > 1.01f && movedBeyondSlop) {
                 val t = getTransform()
                 setTransform(t.withZoomPan(t.zoom, t.panX + dx, t.panY + dy))
+            } else if (movedBeyondSlop) {
+                val startLogical = getTransform().screenToLogical(primaryDownX, primaryDownY)
+                if (!isSingleFingerScrolling && startLogical != null) {
+                    onPointerMotion(startLogical.first, startLogical.second)
+                    isSingleFingerScrolling = true
+                }
+                if (isSingleFingerScrolling) {
+                    if (abs(dy) > 0.5f) {
+                        onPointerAxis(GliffCborCodec.Axis.VERTICAL, (-dy * scrollGain).toDouble(), null, false)
+                    }
+                    if (abs(dx) > 0.5f) {
+                        onPointerAxis(GliffCborCodec.Axis.HORIZONTAL, (-dx * scrollGain).toDouble(), null, false)
+                    }
+                }
             }
         }
     }
@@ -220,9 +253,17 @@ class DesktopGestureController(
             return
         }
 
+        if (isSingleFingerScrolling) {
+            emitScrollStop()
+            resetInternal()
+            return
+        }
+
         if (hadMultiTouch) {
-            // Two-finger tap -> right click ONLY if pinch never latched and fingers stayed still.
-            if (twoFingerLatch == TwoFingerLatch.NONE && !twoFingerMoved) {
+            if (twoFingerLatch == TwoFingerLatch.SCROLL) {
+                emitScrollStop()
+            } else if (twoFingerLatch == TwoFingerLatch.NONE && !twoFingerMoved) {
+                // Two-finger tap -> right click ONLY if pinch never latched and fingers stayed still.
                 if (isTrackpadMode()) {
                     onPointerMotion(trackpadX, trackpadY)
                     emitClick(GliffKeyMapper.BTN_RIGHT)
@@ -268,6 +309,9 @@ class DesktopGestureController(
             isDraggingLeft = false
             onDragStateChanged(false)
         }
+        if (isSingleFingerScrolling || twoFingerLatch == TwoFingerLatch.SCROLL) {
+            emitScrollStop()
+        }
         resetInternal()
     }
 
@@ -277,15 +321,22 @@ class DesktopGestureController(
             isDraggingLeft = false
             onDragStateChanged(false)
         }
+        if (isSingleFingerScrolling) {
+            emitScrollStop()
+            isSingleFingerScrolling = false
+        }
         hadMultiTouch = true
         twoFingerLatch = TwoFingerLatch.NONE
         twoFingerMoved = false
+        scrollCursorPositioned = false
         val p0 = pointers[0]
         val p1 = pointers[1]
         initialSpread = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
         prevSpread = initialSpread
-        prevMidX = (p0.x + p1.x) / 2f
-        prevMidY = (p0.y + p1.y) / 2f
+        initialMidX = (p0.x + p1.x) / 2f
+        initialMidY = (p0.y + p1.y) / 2f
+        prevMidX = initialMidX
+        prevMidY = initialMidY
     }
 
     private fun movePointerDirect(sx: Float, sy: Float) {
@@ -317,6 +368,11 @@ class DesktopGestureController(
         onPointerButton(button, false)
     }
 
+    private fun emitScrollStop() {
+        onPointerAxis(GliffCborCodec.Axis.VERTICAL, 0.0, null, true)
+        onPointerAxis(GliffCborCodec.Axis.HORIZONTAL, 0.0, null, true)
+    }
+
     private fun resetInternal() {
         activePointers = emptyList()
         movedBeyondSlop = false
@@ -324,6 +380,8 @@ class DesktopGestureController(
         hadMultiTouch = false
         twoFingerLatch = TwoFingerLatch.NONE
         twoFingerMoved = false
+        isSingleFingerScrolling = false
+        scrollCursorPositioned = false
         gestureBlockedByGate = false
     }
 }
