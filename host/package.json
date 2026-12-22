@@ -1,0 +1,10 @@
+{
+  "name": "orb-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "spike:opencode": "bun run src/spikes/opencode-spike.ts",
+    "typecheck": "tsc --noEmit"
+  }
+}

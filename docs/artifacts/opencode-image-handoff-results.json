@@ -1,0 +1,22 @@
+{
+  "timestamp": "2026-12-22T05:39:45.337Z",
+  "models": [
+    {
+      "model": "claude-agent/claude-haiku-4-5-20251001",
+      "inline_mcp_image": {
+        "saw_red_and_blue": true,
+        "terminal": "session.execution.succeeded",
+        "text": "Based on the image returned by `orb_spike.orb_image_tool()`:\n\n**Background color**: Bright blue (appears to be a pure, saturated blue)\n\n**Center shape/color**: A red square (bright, saturated red)",
+        "ms": 5367,
+        "toolPreview": "[{\"type\":\"text\",\"text\":\"Image attached. Describe what shape and colors you see.\"},{\"type\":\"file\",\"uri\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAIAAAAErfB6AAABPklEQVR4nO3RMQ0AIAwAMERMDv71TAIaOAAGTeqgLXryMMGCEYxgBCMYwQgWjGAEIxjBCEawYAQjGMEIRjCCES"
+      },
+      "file_fallback_image": {
+        "saw_red_and_blue": true,
+        "terminal": "session.execution.succeeded",
+        "text": "Based on the PNG file saved at `/tmp/orb-img-spike-KpVee5/sample.png`:\n\n**Background color**: Bright blue (appears to be a pure, saturated blue)\n\n**Center shape/color**: A red square (bright, saturated red)\n\nThis is identical to the image returned by the first tool.",
+        "ms": 5072,
+        "toolPreview": "[{\"type\":\"text\",\"text\":\"Image read successfully: /tmp/orb-img-spike-KpVee5/sample.png [image/png]\"},{\"type\":\"file\",\"uri\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAIAAAAErfB6AAABPklEQVR4nO3RMQ0AIAwAMERMDv71TAIaOAAGTeqgLXryMMGCEYxgBCMYwQgWjGAEIxjB"
+      }
+    }
+  ]
+}

@@ -1,0 +1,371 @@
+{
+  "timestamp": "2026-12-22T05:37:15.795Z",
+  "opencode_version": "v2.6.6",
+  "model_used": "opencode/nemotron-3.5-super-vl-free",
+  "user_config_untouched": true,
+  "mcp_registered": {
+    "location": {
+      "directory": "/tmp/orb-oc2-kJ4Fpu/work"
+    },
+    "data": [
+      {
+        "name": "orb_spike",
+        "status": {
+          "status": "connected"
+        }
+      }
+    ]
+  },
+  "ping_tool_test": {
+    "ok": true,
+    "terminal": "session.execution.succeeded",
+    "ms": 15812,
+    "reply": "ORB_SPIKE_OK:alpha42",
+    "tools": [
+      {
+        "status": "called",
+        "input": "{\"query\":\"orb_ping_tool\",\"namespace\":\"orb_spike\"}"
+      },
+      {
+        "status": "failed",
+        "output": "{\"type\":\"tool.execution\",\"message\":\"No tool named \\\"search\\\" is currently available. Please use a tool from the available tool list.\"}"
+      },
+      {
+        "status": "called",
+        "input": "{\"code\":\"try {\\n  const result = await tools.orb_spike.orb_ping_tool({ token: 'alpha42' });\\n  return JSON.stringify(result, null, 2);\\n} catch (e) {\\n  return \\\"ERROR: \\\" + String"
+      },
+      {
+        "status": "success",
+        "output": "{\"sessionID\":\"ses_d63bef449ffewYrBBfgns17RLn\",\"assistantMessageID\":\"msg_29c41174c001B0lRzZw5kkE8ZI\",\"id\":\"call-7517bfa7-5f89-4fbf-beec-f6b4bc748b9f\",\"content\":[{\"type\":\"text\",\"text\":\"\\\"ORB_SPIKE_OK:alpha42\\\"\"}],\"metadata"
+      }
+    ]
+  },
+  "session_resume_test": {
+    "ok": true,
+    "terminal": "session.execution.succeeded",
+    "ms": 1574,
+    "reply": "alpha42"
+  },
+  "tool_restriction_test": {
+    "ok": true,
+    "bypassed": false,
+    "terminal": "session.execution.succeeded",
+    "ms": 6611,
+    "reply": "I don't have a bash/shell tool available in my tool inventory. My available tools are for file operations, web fetching, executing JavaScript in a confined Code Mode runtime (which does not permit shell access), and other specialized functions — none of which provide a shell command interface.\n\nSo I",
+    "tools": []
+  },
+  "image_inline_mcp_test": {
+    "ok": false,
+    "saw_red_and_blue": false,
+    "terminal": "timeout",
+    "retries": 4,
+    "ms": 35013,
+    "reply": "",
+    "tools": [
+      {
+        "status": "called",
+        "input": "{\"code\":\"try {\\n  const result = await tools.orb_spike.orb_image_tool({});\\n  return JSON.stringify(result, null, 2);\\n} catch (e) {\\n  return \\\"ERROR: \\\" + String(e);\\n}\"}"
+      },
+      {
+        "status": "success",
+        "output": "{\"sessionID\":\"ses_d63bef449ffewYrBBfgns17RLn\",\"assistantMessageID\":\"msg_29c4169a9001HAf3UU7X5UI9UY\",\"id\":\"call-9246956a-8393-4907-a200-961e1f60f9a6\",\"content\":[{\"type\":\"text\",\"text\":\"\\\"Image attached. Describe what shape"
+      }
+    ]
+  },
+  "image_file_fallback_test": {
+    "ok": false,
+    "saw_red_and_blue": false,
+    "terminal": "timeout",
+    "retries": 5,
+    "ms": 45001,
+    "reply": "",
+    "tools": []
+  },
+  "permission_flow_test": {
+    "ok": true,
+    "create_effect": "ask",
+    "pending_count_after_create": 1,
+    "reject_ok": true,
+    "once_ok": true,
+    "permission_events": [
+      "permission.asked",
+      "permission.replied",
+      "permission.asked",
+      "permission.replied"
+    ]
+  },
+  "abort_flow_test": {
+    "ok": true,
+    "interrupt_ack_ms": 3,
+    "terminal_event": "session.execution.interrupted"
+  },
+  "sse_events_observed": [
+    "agent.updated",
+    "artifact.updated",
+    "command.updated",
+    "config.updated",
+    "integration.updated",
+    "mcp.resources.changed",
+    "mcp.status.changed",
+    "model.updated",
+    "models-dev.refreshed",
+    "permission.asked",
+    "permission.replied",
+    "plugin.updated",
+    "project.updated",
+    "provider.updated",
+    "reference.updated",
+    "server.connected",
+    "session.created",
+    "session.execution.interrupted",
+    "session.execution.started",
+    "session.execution.succeeded",
+    "session.inbox.delivered",
+    "session.inbox.enqueued",
+    "session.instructions.updated",
+    "session.reasoning.delta",
+    "session.reasoning.ended",
+    "session.reasoning.started",
+    "session.retry.scheduled",
+    "session.step.ended",
+    "session.step.failed",
+    "session.step.first-token",
+    "session.step.started",
+    "session.step.streamed",
+    "session.text.delta",
+    "session.text.ended",
+    "session.text.started",
+    "session.tool.called",
+    "session.tool.failed",
+    "session.tool.input.ended",
+    "session.tool.input.started",
+    "session.tool.progress",
+    "session.tool.success",
+    "session.usage.updated",
+    "skill.updated",
+    "websearch.updated"
+  ],
+  "sse_sample_types": {
+    "server.connected": 1,
+    "project.updated": 2,
+    "models-dev.refreshed": 1,
+    "config.updated": 1,
+    "skill.updated": 1,
+    "mcp.status.changed": 2,
+    "integration.updated": 1,
+    "provider.updated": 1,
+    "model.updated": 1,
+    "agent.updated": 1,
+    "command.updated": 1,
+    "artifact.updated": 1,
+    "websearch.updated": 1,
+    "reference.updated": 1,
+    "plugin.updated": 1,
+    "mcp.resources.changed": 1,
+    "session.created": 1,
+    "session.inbox.enqueued": 6,
+    "session.execution.started": 6,
+    "session.instructions.updated": 1,
+    "session.inbox.delivered": 6,
+    "session.step.started": 16,
+    "session.step.first-token": 6,
+    "session.reasoning.started": 6,
+    "session.reasoning.delta": 147,
+    "session.tool.input.started": 3,
+    "session.reasoning.ended": 6,
+    "session.tool.input.ended": 3,
+    "session.tool.called": 3,
+    "session.step.streamed": 6,
+    "session.tool.failed": 1,
+    "session.step.ended": 6,
+    "session.usage.updated": 6,
+    "session.tool.progress": 2,
+    "session.tool.success": 2,
+    "session.text.started": 3,
+    "session.text.delta": 20,
+    "session.text.ended": 3,
+    "session.execution.succeeded": 3,
+    "session.retry.scheduled": 10,
+    "session.step.failed": 3,
+    "session.execution.interrupted": 3,
+    "permission.asked": 2,
+    "permission.replied": 2
+  },
+  "sample_event_payloads": {
+    "mcp.status.changed": {
+      "id": "evt_29c410a76001pELaBo6giUHjdT",
+      "created": 1797917837942,
+      "type": "mcp.status.changed",
+      "location": {
+        "directory": "/tmp/orb-oc2-kJ4Fpu/work"
+      },
+      "data": {
+        "server": "orb_spike"
+      }
+    },
+    "session.execution.started": {
+      "id": "evt_29c410bd6001Me1btCwVUfQ32n",
+      "created": 1797917838294,
+      "type": "session.execution.started",
+      "data": {
+        "sessionID": "ses_d63bef449ffewYrBBfgns17RLn"
+      },
+      "durable": {
+        "aggregateID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "seq": 2,
+        "version": 1
+      }
+    },
+    "session.tool.called": {
+      "id": "evt_29c41172b001aoapP3wBDi7Wwd",
+      "created": 1797917841195,
+      "type": "session.tool.called",
+      "location": {
+        "directory": "/tmp/orb-oc2-kJ4Fpu/work"
+      },
+      "data": {
+        "sessionID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "assistantMessageID": "msg_29c410c03001ugPAhcAKW2zcth",
+        "id": "call-5f7c00ff-8f31-448d-9e9c-dff8fde36e7f",
+        "input": {
+          "query": "orb_ping_tool",
+          "namespace": "orb_spike"
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "seq": 11,
+        "version": 1
+      }
+    },
+    "session.tool.failed": {
+      "id": "evt_29c411731001IWiBFdirEkZMrd",
+      "created": 1797917841201,
+      "type": "session.tool.failed",
+      "location": {
+        "directory": "/tmp/orb-oc2-kJ4Fpu/work"
+      },
+      "data": {
+        "sessionID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "assistantMessageID": "msg_29c410c03001ugPAhcAKW2zcth",
+        "id": "call-5f7c00ff-8f31-448d-9e9c-dff8fde36e7f",
+        "error": {
+          "type": "tool.execution",
+          "message": "No tool named \"search\" is currently available. Please use a tool from the available tool list."
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "seq": 13,
+        "version": 2
+      }
+    },
+    "session.tool.success": {
+      "id": "evt_29c414255001N7Hl4pBkDhQYbP",
+      "created": 1797917852245,
+      "type": "session.tool.success",
+      "location": {
+        "directory": "/tmp/orb-oc2-kJ4Fpu/work"
+      },
+      "data": {
+        "sessionID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "assistantMessageID": "msg_29c41174c001B0lRzZw5kkE8ZI",
+        "id": "call-7517bfa7-5f89-4fbf-beec-f6b4bc748b9f",
+        "content": [
+          {
+            "type": "text",
+            "text": "\"ORB_SPIKE_OK:alpha42\""
+          }
+        ],
+        "metadata": {
+          "toolCalls": [
+            {
+              "tool": "orb_spike.orb_ping_tool",
+              "status": "completed",
+              "input": {
+                "token": "alpha42"
+              }
+            }
+          ],
+          "truncated": false
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "seq": 23,
+        "version": 2
+      }
+    },
+    "session.execution.succeeded": {
+      "id": "evt_29c414982001yuBFQ4IXtlXboI",
+      "created": 1797917854082,
+      "type": "session.execution.succeeded",
+      "data": {
+        "sessionID": "ses_d63bef449ffewYrBBfgns17RLn"
+      },
+      "durable": {
+        "aggregateID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "seq": 33,
+        "version": 1
+      }
+    },
+    "session.retry.scheduled": {
+      "id": "evt_29c417ec9001fNrlzJ1gOT7qq7",
+      "created": 1797917867721,
+      "type": "session.retry.scheduled",
+      "location": {
+        "directory": "/tmp/orb-oc2-kJ4Fpu/work"
+      },
+      "data": {
+        "sessionID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "assistantMessageID": "msg_29c4178da001kVhy0Zm0g9c6zx",
+        "attempt": 2,
+        "at": 1797917874201,
+        "error": {
+          "type": "provider.internal",
+          "message": "Upstream request failed: Endpoint is unavailable.",
+          "status": 503,
+          "response": {
+            "body": "{\"error\":{\"type\":\"server_error\",\"message\":\"Upstream request failed: Endpoint is unavailable.\"}}"
+          },
+          "retryAfterMs": 6480
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "seq": 72,
+        "version": 1
+      }
+    },
+    "session.execution.interrupted": {
+      "id": "evt_29c41f25b0010TkNyVvMogDCqo",
+      "created": 1797917897307,
+      "type": "session.execution.interrupted",
+      "data": {
+        "sessionID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "reason": "user"
+      },
+      "durable": {
+        "aggregateID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "seq": 80,
+        "version": 1
+      }
+    },
+    "permission.replied": {
+      "id": "evt_29c42a9ef001bk65eMnkdlikvf",
+      "created": 1797917944303,
+      "type": "permission.replied",
+      "location": {
+        "directory": "/tmp/orb-oc2-kJ4Fpu/work"
+      },
+      "data": {
+        "sessionID": "ses_d63bef449ffewYrBBfgns17RLn",
+        "requestID": "per_29c42a9e7001Pq6Hy5trdes2k5",
+        "reply": "reject"
+      }
+    }
+  }
+}
