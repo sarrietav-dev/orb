@@ -287,7 +287,8 @@ impl AgentBackend for AcpBackend {
 
 /// OpenCode v2.6.6 isolated headless runner (`opencode run --format json --archived --auto --standalone`).
 /// Uses a private mode-0700 `OPENCODE_CONFIG_DIR` with `orb_desktop` MCP wired to `orbctl mcp-desktop`
-/// so the user's `~/.config/opencode` is never modified and built-in shell/write/edit are denied.
+/// so the user's `~/.config/opencode` is never modified. Every built-in tool is denied;
+/// only `orb_desktop` tools are allowed.
 pub struct OpenCodeBackend;
 
 impl AgentBackend for OpenCodeBackend {
@@ -316,31 +317,7 @@ impl AgentBackend for OpenCodeBackend {
                 perms.set_mode(0o700);
                 let _ = std::fs::set_permissions(&cfg_dir, perms);
             }
-            let oc_cfg = json!({
-                "$schema": "https://opencode.ai/config.json",
-                "mcp": {
-                    "orb_desktop": {
-                        "type": "local",
-                        "command": [
-                            ctx.orbctl_bin.display().to_string(),
-                            "--socket",
-                            ctx.socket_path.display().to_string(),
-                            "--task-id",
-                            ctx.task_id,
-                            "--lease-gen",
-                            ctx.lease_generation.to_string(),
-                            "mcp-desktop"
-                        ],
-                        "enabled": true
-                    }
-                },
-                "permission": {
-                    "bash": "deny",
-                    "shell": "deny",
-                    "write": "deny",
-                    "edit": "deny"
-                }
-            });
+            let oc_cfg = build_opencode_config(&ctx);
             let cfg_path = cfg_dir.join("opencode.json");
             if let Err(e) = std::fs::write(&cfg_path, serde_json::to_vec_pretty(&oc_cfg).unwrap_or_default()) {
                 let _ = std::fs::remove_dir_all(&cfg_dir);
@@ -368,6 +345,8 @@ impl AgentBackend for OpenCodeBackend {
                 .args(["run", "--format", "json", "--archived", "--auto", "--standalone"])
                 .arg(&full_prompt)
                 .env("OPENCODE_CONFIG_DIR", &cfg_dir)
+                // A project opencode.json in the daemon's working folder would override these rules.
+                .current_dir(&cfg_dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -456,6 +435,31 @@ impl AgentBackend for OpenCodeBackend {
             }
         })
     }
+}
+
+fn build_opencode_config(ctx: &TaskContext) -> Value {
+    // OpenCode runs in its config folder, so a relative --socket path must be made absolute.
+    let socket_path = std::path::absolute(&ctx.socket_path).unwrap_or_else(|_| ctx.socket_path.clone());
+    json!({
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": {
+            "orb_desktop": {
+                "type": "local",
+                "command": [
+                    ctx.orbctl_bin.display().to_string(),
+                    "--socket",
+                    socket_path.display().to_string(),
+                    "--task-id",
+                    ctx.task_id,
+                    "--lease-gen",
+                    ctx.lease_generation.to_string(),
+                    "mcp-desktop"
+                ],
+                "enabled": true
+            }
+        },
+        "permission": {"*": "deny", "orb_desktop_*": "allow"}
+    })
 }
 
 async fn handle_opencode_event(
@@ -703,5 +707,43 @@ impl AgentBackend for ScriptedTestBackend {
                 summary: "Desktop state verified on Omarchy.".into(),
             }).await;
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn opencode_config_denies_all_but_orb_desktop_tools() {
+        let ctx = TaskContext {
+            task_id: "t-42".into(),
+            prompt: "check desktop".into(),
+            device_id: "dev-1".into(),
+            lease_generation: 7,
+            socket_path: PathBuf::from("/tmp/orb.sock"),
+            orbctl_bin: PathBuf::from("/usr/local/bin/orbctl"),
+        };
+        let cfg = build_opencode_config(&ctx);
+        assert_eq!(cfg["permission"], json!({"*": "deny", "orb_desktop_*": "allow"}));
+        assert_eq!(
+            cfg["mcp"]["orb_desktop"]["command"],
+            json!([
+                "/usr/local/bin/orbctl",
+                "--socket",
+                "/tmp/orb.sock",
+                "--task-id",
+                "t-42",
+                "--lease-gen",
+                "7",
+                "mcp-desktop"
+            ])
+        );
+
+        let relative = TaskContext { socket_path: PathBuf::from("run/orb.sock"), ..ctx };
+        let cfg = build_opencode_config(&relative);
+        let socket = cfg["mcp"]["orb_desktop"]["command"][2].as_str().unwrap();
+        assert!(std::path::Path::new(socket).is_absolute(), "{socket}");
     }
 }
