@@ -57,14 +57,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -230,11 +233,11 @@ fun DesktopViewerScreen(
             transform = transform.copy(viewportWidth = vwPx, viewportHeight = vhPx)
         }
 
-        val videoRect = transform.videoRect
-        val videoW = with(density) { videoRect.width.toDp() }
-        val videoH = with(density) { videoRect.height.toDp() }
-        val videoX = videoRect.left.roundToInt()
-        val videoY = videoRect.top.roundToInt()
+        val baseRect = transform.baseFitRect
+        val baseW = with(density) { baseRect.width.toDp() }
+        val baseH = with(density) { baseRect.height.toDp() }
+        val baseX = baseRect.left.roundToInt()
+        val baseY = baseRect.top.roundToInt()
 
         // Hidden focusable IME proxy anchored inside the activity hierarchy (never an OS IME service)
         AndroidView(
@@ -257,6 +260,7 @@ fun DesktopViewerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .clipToBounds()
                 .pointerInput(Unit) {
                     var longPressJob: Job? = null
                     var gestureActive = false
@@ -295,11 +299,18 @@ fun DesktopViewerScreen(
                     }
                 },
         ) {
-            if (videoRect.width > 0f && videoRect.height > 0f) {
+            if (baseRect.width > 0f && baseRect.height > 0f) {
                 AndroidView(
                     modifier = Modifier
-                        .offset { IntOffset(videoX, videoY) }
-                        .size(videoW, videoH)
+                        .offset { IntOffset(baseX, baseY) }
+                        .size(baseW, baseH)
+                        .graphicsLayer {
+                            scaleX = transform.zoom
+                            scaleY = transform.zoom
+                            translationX = transform.panX
+                            translationY = transform.panY
+                            transformOrigin = TransformOrigin.Center
+                        }
                         .testTag("desktop_surface"),
                     factory = { context ->
                         TextureView(context).apply {

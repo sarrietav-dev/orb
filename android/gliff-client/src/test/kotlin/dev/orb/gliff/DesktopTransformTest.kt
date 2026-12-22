@@ -50,4 +50,29 @@ class DesktopTransformTest {
         assertEquals(1f, reset.zoom, 0.001f)
         assertEquals(0f, reset.panX, 0.001f)
     }
+
+    @Test
+    fun focalPointZoomKeepsTargetUnderFingersAndPreservesAspectRatio() {
+        val base = DesktopTransform(
+            viewportWidth = 2400f,
+            viewportHeight = 1080f,
+            streamWidth = 1904,
+            streamHeight = 1072,
+            scaleMilli = 992,
+        )
+        val expectedAspect = 1904f / 1072f
+        for (z in listOf(1.0f, 1.5f, 2.5f, 4.0f)) {
+            val zoomed = base.withZoomPan(z, 0f, 0f)
+            val aspect = zoomed.videoRect.width / zoomed.videoRect.height
+            assertEquals("Aspect ratio warped at zoom=$z", expectedAspect, aspect, 0.001f)
+        }
+
+        val focusX = 950f
+        val focusY = 480f
+        val before = base.screenToLogical(focusX, focusY)!!
+        val afterTf = base.withZoomAround(2.0f, focusX, focusY)
+        val after = afterTf.screenToLogical(focusX, focusY)!!
+        assertEquals(before.first, after.first, 1.0)
+        assertEquals(before.second, after.second, 1.0)
+    }
 }
