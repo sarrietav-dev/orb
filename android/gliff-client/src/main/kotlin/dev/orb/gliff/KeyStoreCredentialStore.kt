@@ -109,6 +109,10 @@ class KeyStoreCredentialStore(private val context: Context) {
     fun importPrivateKeyPem(hostId: String, pem: String): String {
         val f = File(keyDir, "$hostId.pem")
         f.writeText(pem.trim() + "\n")
+        f.setReadable(false, false)
+        f.setReadable(true, true)
+        f.setWritable(false, false)
+        f.setWritable(true, true)
         return f.absolutePath
     }
 
