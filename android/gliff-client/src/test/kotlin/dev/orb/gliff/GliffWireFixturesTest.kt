@@ -158,4 +158,32 @@ class GliffWireFixturesTest {
         assertEquals(88L, GliffKeyMapper.toEvdev(KeyEvent.KEYCODE_F12))
         assertNull(GliffKeyMapper.toEvdev(KeyEvent.KEYCODE_UNKNOWN))
     }
+
+    @Test
+    fun isSameStreamFormatDetectsDuplicateAndChangedConfigs() {
+        val base = GliffCborCodec.ServerMessage.StreamConfig(
+            codec = GliffCborCodec.Codec.H264,
+            chroma = GliffCborCodec.ChromaMode.SINGLE_420,
+            pipeline = GliffCborCodec.VideoPipeline.GPU,
+            width = 1904,
+            height = 1072,
+            scaleMilli = 992,
+            extradata = byteArrayOf(),
+            auxExtradata = null,
+            viewWidth = 1904,
+            viewHeight = 1072,
+            fpsCap = 60,
+        )
+        val duplicateDiffMeta = base.copy(pipeline = GliffCborCodec.VideoPipeline.CPU, fpsCap = 30)
+        val diffSize = base.copy(width = 1280, height = 720)
+        val diffCodec = base.copy(codec = GliffCborCodec.Codec.H265)
+        val diffExtradata = base.copy(extradata = byteArrayOf(0, 0, 0, 1))
+
+        assertFalse(GliffAvcDecoder.isSameStreamFormat(null, base))
+        assertTrue(GliffAvcDecoder.isSameStreamFormat(base, base.copy()))
+        assertTrue(GliffAvcDecoder.isSameStreamFormat(base, duplicateDiffMeta))
+        assertFalse(GliffAvcDecoder.isSameStreamFormat(base, diffSize))
+        assertFalse(GliffAvcDecoder.isSameStreamFormat(base, diffCodec))
+        assertFalse(GliffAvcDecoder.isSameStreamFormat(base, diffExtradata))
+    }
 }
