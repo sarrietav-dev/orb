@@ -152,7 +152,7 @@ class DesktopGestureController(
                 TwoFingerLatch.PINCH_ZOOM -> {
                     val t = getTransform()
                     val stepZoom = if (prevSpread > 1f) (spread / prevSpread).coerceIn(0.5f, 2.0f) else 1f
-                    setTransform(t.withZoomPan(t.zoom * stepZoom, t.panX + dMidX, t.panY + dMidY))
+                    setTransform(t.withZoomAround(t.zoom * stepZoom, prevMidX, prevMidY, dMidX, dMidY))
                 }
                 TwoFingerLatch.SCROLL -> {
                     if (!scrollCursorPositioned) {

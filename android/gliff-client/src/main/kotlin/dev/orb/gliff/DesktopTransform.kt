@@ -65,6 +65,26 @@ data class DesktopTransform(
         )
     }
 
+    /** Zooms around a screen-space focal point (e.g. pinch midpoint) while applying midpoint drag. */
+    fun withZoomAround(
+        newZoom: Float,
+        focusX: Float,
+        focusY: Float,
+        dPanX: Float = 0f,
+        dPanY: Float = 0f,
+    ): DesktopTransform {
+        val oldZ = zoom.coerceIn(1f, 5f)
+        val z = newZoom.coerceIn(1f, 5f)
+        val ratio = z / oldZ
+        val cx = viewportWidth / 2f
+        val cy = viewportHeight / 2f
+        val relX = focusX - cx
+        val relY = focusY - cy
+        val nextPanX = (relX + dPanX) - (relX - panX) * ratio
+        val nextPanY = (relY + dPanY) - (relY - panY) * ratio
+        return withZoomPan(z, nextPanX, nextPanY)
+    }
+
     fun reset(): DesktopTransform = copy(zoom = 1f, panX = 0f, panY = 0f)
 
     /** Maps a touch point in viewport pixels to Gliff logical output coordinates, or null if outside video. */
