@@ -12,7 +12,8 @@ use orb_host::default_socket_path;
 use orb_host::discovery::discover_agents;
 use orb_host::hypr::{detect_instance_signature, list_outputs};
 use orb_policy::{
-    classify_action, ApprovalDecision, ApprovalManager, JournalStore, LeaseManager, RiskDecision,
+    classify_action, redact_event_payload, ApprovalDecision, ApprovalManager, JournalStore,
+    LeaseManager, RiskDecision,
 };
 use orb_protocol::{
     parse_request, read_bounded_line, write_json_line, ProtocolError, RpcEvent, RpcResponse,
@@ -70,8 +71,69 @@ struct ActiveTask {
     paused: bool,
 }
 
+const MAX_CLIENT_LOG_BATCH: usize = 50;
+const MAX_CLIENT_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
+
+fn sanitize_log_field(raw: &str, max_chars: usize) -> String {
+    let single_line: String = raw
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\0' { ' ' } else { c })
+        .take(max_chars)
+        .collect();
+    if single_line.contains("-----BEGIN ") {
+        return "[REDACTED PEM]".into();
+    }
+    single_line.trim().to_string()
+}
+
+fn append_client_logs(state_dir: &std::path::Path, device_id: &str, entries: &[Value]) -> Result<usize> {
+    use std::io::Write;
+    std::fs::create_dir_all(state_dir)?;
+    let log_path = state_dir.join("client-logs.jsonl");
+    if let Ok(meta) = std::fs::metadata(&log_path) {
+        if meta.len() > MAX_CLIENT_LOG_FILE_BYTES {
+            let rotated = state_dir.join("client-logs.jsonl.1");
+            let _ = std::fs::rename(&log_path, rotated);
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+    let mut perms = std::fs::metadata(&log_path)?.permissions();
+    perms.set_mode(0o600);
+    std::fs::set_permissions(&log_path, perms)?;
+
+    let clean_dev = sanitize_log_field(device_id, 64);
+    let mut accepted = 0usize;
+    for entry in entries.iter().take(MAX_CLIENT_LOG_BATCH) {
+        let ts_ms = entry.get("ts_ms").and_then(Value::as_u64).unwrap_or_else(|| now_ms().max(0) as u64);
+        let level_raw = entry.get("level").and_then(Value::as_str).unwrap_or("INFO").to_ascii_uppercase();
+        let level = match level_raw.as_str() {
+            "WARN" | "WARNING" => "WARN",
+            "ERROR" | "ERR" => "ERROR",
+            _ => "INFO",
+        };
+        let tag = sanitize_log_field(entry.get("tag").and_then(Value::as_str).unwrap_or("Orb"), 32);
+        let msg = sanitize_log_field(entry.get("message").and_then(Value::as_str).unwrap_or(""), 1024);
+        let clean = redact_event_payload(&json!({
+            "ts_ms": ts_ms,
+            "device": clean_dev,
+            "level": level,
+            "tag": tag,
+            "message": msg,
+        }));
+        writeln!(file, "{}", serde_json::to_string(&clean)?)?;
+        tracing::info!(target: "orb_client", device = %clean_dev, level = %level, tag = %tag, msg = %msg, "android");
+        accepted += 1;
+    }
+    file.flush()?;
+    Ok(accepted)
+}
+
 struct HostState {
     socket_path: PathBuf,
+    state_dir: PathBuf,
     orbctl_bin: PathBuf,
     preferred_agent: Option<String>,
     allow_test_backend: bool,
@@ -88,6 +150,7 @@ struct HostState {
 impl HostState {
     fn new(
         socket_path: PathBuf,
+        state_dir: PathBuf,
         orbctl_bin: PathBuf,
         journal: JournalStore,
         preferred_agent: Option<String>,
@@ -96,6 +159,7 @@ impl HostState {
         let (events_tx, _) = broadcast::channel(512);
         Self {
             socket_path,
+            state_dir,
             orbctl_bin,
             preferred_agent,
             allow_test_backend,
@@ -596,6 +660,21 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
                         state.emit("task.progress", Some(task_id), json!({ "step": "clarified", "summary": format!("Clarification received: {answer}") })).await;
                         RpcResponse::ok(req.id, json!({ "ok": true }))
                     }
+                    "client.log" => {
+                        let device_id = req.params.get("device_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&client_device_id);
+                        let Some(entries) = req.params.get("entries").and_then(Value::as_array) else {
+                            let rsp = RpcResponse::err(req.id, ERR_INVALID_PARAMS, "missing array param 'entries'");
+                            if write_json_line(&mut wr, &rsp).await.is_err() { break; }
+                            continue;
+                        };
+                        match append_client_logs(&state.state_dir, device_id, entries) {
+                            Ok(accepted) => RpcResponse::ok(req.id, json!({ "ok": true, "accepted": accepted })),
+                            Err(e) => RpcResponse::err(req.id, "internal", e.to_string()),
+                        }
+                    }
                     "internal.gate_action" => {
                         let task_id = req.params.get("task_id").and_then(Value::as_str).unwrap_or("");
                         let lease_gen = req.params.get("lease_generation").and_then(Value::as_u64).unwrap_or(0);
@@ -757,6 +836,7 @@ async fn main() -> Result<()> {
     tracing::info!(socket = %sock_path.display(), journal = %journal_path.display(), "orb-host listening (mode 0600)");
     let state = Arc::new(HostState::new(
         sock_path.clone(),
+        state_dir.clone(),
         orbctl_bin,
         journal,
         cli.agent,
@@ -807,4 +887,34 @@ async fn main() -> Result<()> {
 
     let _ = std::fs::remove_file(&sock_path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_logs_sanitize_cap_and_write_mode_0600() {
+        let dir = std::env::temp_dir().join(format!("orb-log-test-{}", Uuid::new_v4().simple()));
+        let mut entries = Vec::new();
+        for i in 0..60 {
+            entries.push(json!({
+                "ts_ms": 1000 + i,
+                "level": if i == 0 { "ERROR" } else { "INFO" },
+                "tag": "OrbTest\nInjection",
+                "message": if i == 0 { "-----BEGIN OPENSSH PRIVATE KEY----- secret" } else { "connected ok" },
+            }));
+        }
+        let accepted = append_client_logs(&dir, "sebas-s24-fe", &entries).unwrap();
+        assert_eq!(accepted, MAX_CLIENT_LOG_BATCH);
+        let p = dir.join("client-logs.jsonl");
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let content = std::fs::read_to_string(&p).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), MAX_CLIENT_LOG_BATCH);
+        assert!(lines[0].contains("[REDACTED PEM]"));
+        assert!(!lines[0].contains("BEGIN OPENSSH"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

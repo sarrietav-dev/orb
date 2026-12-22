@@ -63,9 +63,21 @@ class MainActivity : ComponentActivity() {
     private var orbState by mutableStateOf<OrbStateMachine.State>(OrbStateMachine.State.Idle)
     private var busyConflictPrompt by mutableStateOf<String?>(null)
     private var reviewBeforeSend by mutableStateOf(true)
+    private var sendLogsToHost by mutableStateOf(false)
     private var showNetworkSpeechConsent by mutableStateOf(false)
     private var networkSpeechAllowed = false
     private var pendingAutoSubmitTask: String? = null
+    private var lastStatsLogMs: Long = 0L
+
+    private val logForwarder = ClientLogForwarder { entries ->
+        val ctrl = controlClient ?: return@ClientLogForwarder false
+        try {
+            ctrl.clientLog(deviceId, entries)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     private val orbMachine: OrbStateMachine = OrbStateMachine(
         onTakeoverRequested = {
@@ -124,8 +136,13 @@ class MainActivity : ComponentActivity() {
 
         val prefs = getSharedPreferences("orb_ui_prefs", MODE_PRIVATE)
         reviewBeforeSend = prefs.getBoolean("review_before_send", true)
+        sendLogsToHost = prefs.getBoolean("send_logs_to_host", false)
         networkSpeechAllowed = prefs.getBoolean("allow_network_speech", false)
         orbMachine.reviewBeforeSend = reviewBeforeSend
+        logForwarder.setEnabled(sendLogsToHost)
+        if (sendLogsToHost) {
+            logForwarder.info("Lifecycle", "onCreate device=$deviceId")
+        }
 
         voiceController = VoiceCaptureController(
             context = this,
@@ -219,12 +236,15 @@ class MainActivity : ComponentActivity() {
                         orbState = orbState,
                         busyConflictPrompt = busyConflictPrompt,
                         reviewBeforeSend = reviewBeforeSend,
+                        sendLogsToHost = sendLogsToHost,
                         onSurfaceReady = { surface ->
                             currentSurface = surface
+                            logForwarder.info("Surface", "available")
                             connectSession(prof, surface)
                         },
                         onSurfaceDestroyed = {
                             currentSurface = null
+                            logForwarder.info("Surface", "destroyed")
                             teardownSession()
                         },
                         onReconnect = {
@@ -286,6 +306,15 @@ class MainActivity : ComponentActivity() {
                             orbMachine.reviewBeforeSend = enabled
                             prefs.edit().putBoolean("review_before_send", enabled).apply()
                         },
+                        onToggleSendLogsToHost = { enabled ->
+                            sendLogsToHost = enabled
+                            prefs.edit().putBoolean("send_logs_to_host", enabled).apply()
+                            logForwarder.setEnabled(enabled)
+                            if (enabled) {
+                                logForwarder.info("Logs", "enabled by user")
+                                logForwarder.flushAsync()
+                            }
+                        },
                         onCancelListening = {
                             voiceController.stop()
                             orbMachine.cancelLocalInput()
@@ -344,7 +373,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncOrbUi() {
-        orbState = orbMachine.state
+        val next = orbMachine.state
+        if (next::class != orbState::class) {
+            val tid = when (next) {
+                is OrbStateMachine.State.Processing -> " task=${next.taskId}"
+                is OrbStateMachine.State.Approval -> " task=${next.taskId}"
+                is OrbStateMachine.State.Clarification -> " task=${next.taskId}"
+                is OrbStateMachine.State.TakeoverPaused -> " task=${next.taskId} acked=${next.acked}"
+                else -> ""
+            }
+            logForwarder.info("Orb", "state=${next::class.simpleName}$tid")
+        }
+        orbState = next
         busyConflictPrompt = orbMachine.busyConflictPrompt
     }
 
@@ -491,14 +531,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        logForwarder.info("Lifecycle", "onStop")
+        if (sendLogsToHost) {
+            thread(start = true, isDaemon = true, name = "orb-log-stop-flush") {
+                runCatching { logForwarder.flushNow() }
+            }
+        }
         voiceController.stop()
         releaseModifiersSafe()
         keyboardVisible = false
         teardownSession()
     }
 
+    override fun onDestroy() {
+        logForwarder.shutdown()
+        super.onDestroy()
+    }
+
     override fun onStart() {
         super.onStart()
+        logForwarder.info("Lifecycle", "onStart")
         val prof = activeProfile
         val surf = currentSurface
         if (!showAddHost && prof != null && surf != null && gliffClient == null) {
@@ -584,6 +636,7 @@ class MainActivity : ComponentActivity() {
                 if (profile.privateKeyPath.isBlank() || !File(profile.privateKeyPath).exists()) {
                     throw IllegalStateException("Missing Ed25519 private key for ${profile.label}")
                 }
+                logForwarder.info("SSH", "connecting to ${profile.user}@${profile.host}:${profile.port}")
                 val conn = SshTransportSpike.connect(
                     host = profile.host,
                     port = profile.port,
@@ -596,6 +649,7 @@ class MainActivity : ComponentActivity() {
                     return@thread
                 }
                 sshConn = conn
+                logForwarder.info("SSH", "authenticated (streaming timeout=0, keepalive=15s)")
 
                 // Channel 2: Orb control RPC (focus, safe text, tasks, approvals, takeover)
                 try {
@@ -622,6 +676,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onClosed = {
                             if (controlClient === ctrlRef) {
+                                logForwarder.warn("Control", "channel closed")
                                 controlClient = null
                             }
                         },
@@ -634,6 +689,8 @@ class MainActivity : ComponentActivity() {
                         throw t
                     }
                     controlClient = ctrl
+                    logForwarder.info("Control", "hello ok phase=${helloRes.optInt("phase", 0)}")
+                    logForwarder.flushAsync()
                     val outArr: JSONArray? = helloRes.optJSONArray("outputs")
                     if (outArr != null) {
                         val names = List(outArr.length()) { outArr.getJSONObject(it).optString("name") }.filter { it.isNotBlank() }
@@ -646,7 +703,8 @@ class MainActivity : ComponentActivity() {
                             sensitiveFocus = f.optBoolean("sensitive", false)
                         }
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    logForwarder.warn("Control", "unavailable: ${e.message ?: e.javaClass.simpleName}")
                     // Stream viewer remains usable even when orb-host isn't installed yet.
                 }
 
@@ -658,6 +716,11 @@ class MainActivity : ComponentActivity() {
                     surface = surface,
                     onState = { st ->
                         if (attempt == connectAttemptId) {
+                            when (st) {
+                                is GliffSessionClient.StreamState.Connecting -> logForwarder.info("Gliff", "connecting output=$outArg")
+                                is GliffSessionClient.StreamState.Live -> logForwarder.info("Gliff", "live ${st.output} ${st.width}x${st.height}")
+                                is GliffSessionClient.StreamState.Disconnected -> logForwarder.warn("Gliff", "disconnected fatal=${st.fatal}: ${st.reason}")
+                            }
                             runOnUiThread {
                                 streamState = st
                                 if (st is GliffSessionClient.StreamState.Live) {
@@ -673,17 +736,25 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    onStreamConfig = {},
+                    onStreamConfig = { cfg ->
+                        logForwarder.info("Gliff", "config ${cfg.width}x${cfg.height} scale=${cfg.scaleMilli} pipe=${cfg.pipeline}")
+                    },
                     onCursorPos = { c ->
                         if (attempt == connectAttemptId) runOnUiThread { cursor = c }
                     },
                     onStats = { s ->
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastStatsLogMs >= 10_000L) {
+                            lastStatsLogMs = now
+                            logForwarder.info("Gliff", "stats fps=${s.fps} frames=${s.framesDecoded} pipe=${s.pipeline}")
+                        }
                         if (attempt == connectAttemptId) runOnUiThread { stats = s }
                     },
                 )
                 gliffClient = gc
                 gc.start()
             } catch (t: Throwable) {
+                logForwarder.error("SSH", "connect failed: ${t.message ?: t.javaClass.simpleName}")
                 if (attempt == connectAttemptId) {
                     runOnUiThread {
                         releaseModifiersSafe()

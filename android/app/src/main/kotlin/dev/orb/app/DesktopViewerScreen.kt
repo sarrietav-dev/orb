@@ -102,6 +102,7 @@ fun DesktopViewerScreen(
     orbState: OrbStateMachine.State,
     busyConflictPrompt: String?,
     reviewBeforeSend: Boolean,
+    sendLogsToHost: Boolean,
     onSurfaceReady: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     onReconnect: () -> Unit,
@@ -122,6 +123,7 @@ fun DesktopViewerScreen(
     onClearNotice: () -> Unit,
     onOpenTypedTask: () -> Unit,
     onToggleReviewBeforeSend: (Boolean) -> Unit,
+    onToggleSendLogsToHost: (Boolean) -> Unit,
     onCancelListening: () -> Unit,
     onSubmitPrompt: (String, Boolean) -> Unit,
     onCancelReview: () -> Unit,
@@ -561,6 +563,14 @@ fun DesktopViewerScreen(
                     ) {
                         Text("Debug Stats", fontSize = 12.sp, color = OrbColors.TextPrimary, modifier = Modifier.weight(1f))
                         Switch(checked = showDebugStats, onCheckedChange = { showDebugStats = it })
+                    }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Send Logs to Host", fontSize = 12.sp, color = OrbColors.TextPrimary, modifier = Modifier.weight(1f))
+                        Switch(checked = sendLogsToHost, onCheckedChange = onToggleSendLogsToHost)
                     }
                     TextButton(onClick = { showMenu = false; onSwitchHost() }) {
                         Text("Switch Host", color = OrbColors.TextPrimary)

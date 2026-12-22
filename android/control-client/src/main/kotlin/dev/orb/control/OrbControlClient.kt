@@ -195,6 +195,12 @@ class OrbControlClient(
 
     fun inputRelease(): JSONObject = call("input.release")
 
+    fun clientLog(deviceId: String, entries: org.json.JSONArray): JSONObject = call(
+        "client.log",
+        JSONObject().put("device_id", deviceId).put("entries", entries),
+        timeoutMs = 5_000L,
+    )
+
     override fun close() {
         try {
             if (!closed.get()) {

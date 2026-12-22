@@ -46,6 +46,15 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// View recent Android client diagnostic logs sent via the "Send Logs to Host" toggle
+    Logs {
+        #[arg(long, default_value_t = 50)]
+        tail: usize,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 async fn run_rpc_stdio(sock_path: PathBuf) -> Result<()> {
@@ -188,6 +197,42 @@ fn run_doctor(sock_path: PathBuf, as_json: bool) -> Result<()> {
     Ok(())
 }
 
+fn default_state_dir() -> PathBuf {
+    if let Ok(s) = std::env::var("XDG_STATE_HOME") {
+        if !s.trim().is_empty() {
+            return PathBuf::from(s).join("orb");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".local/state/orb")
+}
+
+fn run_logs(state_dir: PathBuf, tail: usize, as_json: bool) -> Result<()> {
+    let path = state_dir.join("client-logs.jsonl");
+    if !path.exists() {
+        println!("No client logs yet at {} (enable 'Send Logs to Host' in the Orb edge menu).", path.display());
+        return Ok(());
+    }
+    let content = std::fs::read_to_string(&path)
+        .with_context(|| format!("read {}", path.display()))?;
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.len().saturating_sub(tail);
+    for line in &lines[start..] {
+        if as_json {
+            println!("{line}");
+        } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            let level = v.get("level").and_then(|x| x.as_str()).unwrap_or("INFO");
+            let tag = v.get("tag").and_then(|x| x.as_str()).unwrap_or("Orb");
+            let dev = v.get("device").and_then(|x| x.as_str()).unwrap_or("?");
+            let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
+            println!("[{level}] {tag} ({dev}): {msg}");
+        } else {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // Keep stdout strictly clean for JSON-Lines RPC and MCP stdio modes.
@@ -211,5 +256,8 @@ async fn main() -> Result<()> {
         }
         Commands::Stop => run_emergency_stop(sock_path).await,
         Commands::Doctor { json } => run_doctor(sock_path, json),
+        Commands::Logs { tail, state_dir, json } => {
+            run_logs(state_dir.unwrap_or_else(default_state_dir), tail, json)
+        }
     }
 }
