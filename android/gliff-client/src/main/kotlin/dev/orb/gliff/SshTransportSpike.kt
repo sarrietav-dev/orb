@@ -66,6 +66,31 @@ object SshTransportSpike {
         }
     }
 
+    fun fetchHostKeyFingerprint(host: String, port: Int): String {
+        ensureBouncyCastle()
+        var captured = ""
+        val client = SSHClient(DefaultConfig())
+        client.connectTimeout = 8_000
+        client.timeout = 8_000
+        client.addHostKeyVerifier(object : HostKeyVerifier {
+            override fun verify(hostname: String, p: Int, key: PublicKey): Boolean {
+                captured = sha256Fingerprint(key)
+                // Always refuse during probe so no session is opened before explicit user approval.
+                return false
+            }
+            override fun findExistingAlgorithms(hostname: String, p: Int): List<String> = emptyList()
+        })
+        try {
+            client.connect(host, port)
+        } catch (_: Exception) {
+            // Expected because verify() intentionally returns false
+        } finally {
+            try { client.disconnect() } catch (_: Exception) {}
+        }
+        check(captured.isNotEmpty()) { "Could not read SSH host key from $host:$port" }
+        return captured
+    }
+
     fun connect(
         host: String,
         port: Int,
@@ -79,6 +104,7 @@ object SshTransportSpike {
         client.connectTimeout = 10_000
         client.addHostKeyVerifier(PinnedHostKeyVerifier(pinnedHostKeySha256))
         client.connect(host, port)
+        client.connection.keepAlive.keepAliveInterval = 2
         try {
             val keyProvider = client.loadKeys(privateKeyPath)
             client.authPublickey(user, keyProvider)

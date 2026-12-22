@@ -1,0 +1,12 @@
+[Unit]
+Description=Orb host control daemon (user session)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/orb-host
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -66,13 +66,20 @@ class GliffAvcDecoder(
         }
 
         if (!configured || (hasIdr && containsNalType(annexBPayload, 7) && codec == null)) {
-            val (sps, pps) = extractSpsPps(annexBPayload)
-            if (sps != null && pps != null) {
+            val (rawSps, pps) = extractSpsPps(annexBPayload)
+            if (rawSps != null && pps != null) {
+                val sps = SpsVuiPatcher.patchSpsNal(rawSps)
                 initCodec(width.coerceAtLeast(16), height.coerceAtLeast(16), sps, pps)
             } else {
                 onKeyframeNeeded("IDR missing SPS/PPS")
                 return false
             }
+        }
+
+        val payloadToQueue = if (hasIdr && containsNalType(annexBPayload, 7)) {
+            SpsVuiPatcher.patchAnnexB(annexBPayload)
+        } else {
+            annexBPayload
         }
 
         val c = codec ?: return false
@@ -88,14 +95,15 @@ class GliffAvcDecoder(
         }
         val inBuf = c.getInputBuffer(inIdx) ?: return false
         inBuf.clear()
-        inBuf.put(annexBPayload)
+        inBuf.put(payloadToQueue)
         val flags = if (hasIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-        c.queueInputBuffer(inIdx, 0, annexBPayload.size, frame.ptsUs, flags)
+        c.queueInputBuffer(inIdx, 0, payloadToQueue.size, frame.ptsUs, flags)
 
         lastFrameId = frame.frameId
         awaitingKeyframe = false
 
-        drainOutput(frame.frameId, frame.ptsUs, timeoutUs = 15_000)
+        val initialWaitUs = if (decodedCount == 0) 150_000L else 15_000L
+        drainOutput(frame.frameId, frame.ptsUs, timeoutUs = initialWaitUs)
         return true
     }
 
@@ -130,21 +138,36 @@ class GliffAvcDecoder(
     private fun drainOutput(frameId: Long, ptsUs: Long, timeoutUs: Long) {
         val c = codec ?: return
         val info = MediaCodec.BufferInfo()
-        var waitUs = timeoutUs
+        val deadlineNs = System.nanoTime() + timeoutUs * 1000L
+        var firstAttempt = true
         while (true) {
-            val outIdx = c.dequeueOutputBuffer(info, waitUs)
-            waitUs = 0L
+            val remainingUs = if (firstAttempt) {
+                minOf(timeoutUs, 25_000L)
+            } else if (decodedCount == 0) {
+                val left = (deadlineNs - System.nanoTime()) / 1000L
+                if (left <= 0L) break
+                minOf(left, 25_000L)
+            } else {
+                0L
+            }
+            firstAttempt = false
+            val outIdx = c.dequeueOutputBuffer(info, remainingUs)
             when {
                 outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     updateOutputSize(c.outputFormat)
                 }
                 outIdx >= 0 -> {
-                    val render = info.size > 0
+                    val isEosEmpty = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 && info.size == 0
+                    val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                    val render = !isEosEmpty && !isConfig
                     c.releaseOutputBuffer(outIdx, render)
                     if (render) {
                         decodedCount++
                         onFrameDecoded(frameId, ptsUs, outputWidth, outputHeight)
                     }
+                }
+                outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    if (decodedCount > 0 || System.nanoTime() >= deadlineNs) break
                 }
                 else -> break
             }
@@ -164,8 +187,9 @@ class GliffAvcDecoder(
 
     private fun initCodec(w: Int, h: Int, spsWithStartCode: ByteArray, ppsWithStartCode: ByteArray) {
         releaseCodec()
+        val patchedSps = SpsVuiPatcher.patchSpsNal(spsWithStartCode)
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
-            setByteBuffer("csd-0", ByteBuffer.wrap(spsWithStartCode))
+            setByteBuffer("csd-0", ByteBuffer.wrap(patchedSps))
             setByteBuffer("csd-1", ByteBuffer.wrap(ppsWithStartCode))
             setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
