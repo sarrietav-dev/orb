@@ -152,7 +152,7 @@ ensure_landscape() {
 "${ADB}" shell settings put system accelerometer_rotation 0
 "${ADB}" shell settings put system user_rotation 1
 sleep 1
-"${ADB}" shell "am start -W -n dev.orb.app.spike/dev.orb.app.MainActivity --es host '127.0.0.1' --ei port ${PORT} --es user '${USER_NAME}' --es label 'Omarchy Host' --es output 'HDMI-A-1' --es fingerprint '${HOST_FP}' --es keyPath '${APP_KEY_PATH}' --es submitTask 'approve close'" >/dev/null
+"${ADB}" shell "am start -W -n dev.orb.app.spike/dev.orb.app.QaLaunchActivity --es host '127.0.0.1' --ei port ${PORT} --es user '${USER_NAME}' --es label 'Omarchy Host' --es output 'HDMI-A-1' --es fingerprint '${HOST_FP}' --es keyPath '${APP_KEY_PATH}' --es submitTask 'approve close'" >/dev/null
 sleep 4
 ensure_landscape
 "${ANDROID_CLI}" screen capture -o "${MEDIA_DIR}/approval-modal.png"
@@ -167,7 +167,7 @@ sleep 1.5
 
 # B. Trigger takeover flow: start real long-running agent task, capture Processing pill, then touch desktop!
 "${ADB}" shell am force-stop dev.orb.app.spike
-"${ADB}" shell "am start -W -n dev.orb.app.spike/dev.orb.app.MainActivity --es host '127.0.0.1' --ei port ${PORT} --es user '${USER_NAME}' --es label 'Omarchy Host' --es output 'HDMI-A-1' --es fingerprint '${HOST_FP}' --es keyPath '${APP_KEY_PATH}' --es submitTask 'takeover demo'" >/dev/null
+"${ADB}" shell "am start -W -n dev.orb.app.spike/dev.orb.app.QaLaunchActivity --es host '127.0.0.1' --ei port ${PORT} --es user '${USER_NAME}' --es label 'Omarchy Host' --es output 'HDMI-A-1' --es fingerprint '${HOST_FP}' --es keyPath '${APP_KEY_PATH}' --es submitTask 'takeover demo'" >/dev/null
 sleep 4
 ensure_landscape
 "${ANDROID_CLI}" screen capture -o "${MEDIA_DIR}/orb-processing-status.png"

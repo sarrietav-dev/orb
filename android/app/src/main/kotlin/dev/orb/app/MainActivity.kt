@@ -183,15 +183,17 @@ class MainActivity : ComponentActivity() {
             },
         )
 
-        if (intent.getBooleanExtra("openKeyboard", false)) {
+        // Extras are honoured only via the DUMP-protected QA alias; MainActivity is exported.
+        val qaLaunch = QaLaunch.isAllowed(intent.component?.className)
+        if (qaLaunch && intent.getBooleanExtra("openKeyboard", false)) {
             keyboardVisible = true
         }
-        pendingAutoSubmitTask = intent.getStringExtra("submitTask")?.takeIf { it.isNotBlank() }
+        pendingAutoSubmitTask = if (qaLaunch) intent.getStringExtra("submitTask")?.takeIf { it.isNotBlank() } else null
 
         // Optional intent launch for reproducible QA (still enforces strict SHA-256 pinning!)
-        val intentHost = intent.getStringExtra("host")
-        val intentFp = intent.getStringExtra("fingerprint")
-        val intentKey = intent.getStringExtra("keyPath")
+        val intentHost = if (qaLaunch) intent.getStringExtra("host") else null
+        val intentFp = if (qaLaunch) intent.getStringExtra("fingerprint") else null
+        val intentKey = if (qaLaunch) intent.getStringExtra("keyPath") else null
         if (!intentHost.isNullOrBlank() && !intentFp.isNullOrBlank() && !intentKey.isNullOrBlank()) {
             val profile = KeyStoreCredentialStore.HostProfile(
                 id = "intent-" + UUID.randomUUID().toString().take(8),
