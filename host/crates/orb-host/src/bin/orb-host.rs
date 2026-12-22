@@ -10,9 +10,10 @@ use orb_host::hypr::{detect_instance_signature, list_outputs};
 use orb_host::default_socket_path;
 use orb_protocol::{
     parse_request, read_bounded_line, write_json_line, LeaseOwner, LeaseState, ProtocolError,
-    RpcEvent, RpcResponse, ERR_INVALID_JSON, ERR_LINE_TOO_LONG, ERR_UNKNOWN_METHOD,
-    ERR_UNSUPPORTED_VERSION, PROTOCOL_VERSION,
+    RpcEvent, RpcResponse, ERR_INVALID_JSON, ERR_INVALID_PARAMS, ERR_LINE_TOO_LONG,
+    ERR_UNKNOWN_METHOD, ERR_UNSUPPORTED_VERSION, PROTOCOL_VERSION,
 };
+use orb_tools::{inject_text, is_session_locked, FocusObserver};
 use serde_json::json;
 use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
@@ -29,6 +30,7 @@ struct Cli {
 struct HostState {
     seq: AtomicU64,
     lease: Mutex<LeaseState>,
+    focus: Mutex<FocusObserver>,
     events_tx: broadcast::Sender<RpcEvent>,
     history: Mutex<Vec<RpcEvent>>,
 }
@@ -43,6 +45,7 @@ impl HostState {
                 generation: 0,
                 task_id: None,
             }),
+            focus: Mutex::new(FocusObserver::new()),
             events_tx,
             history: Mutex::new(Vec::new()),
         }
@@ -120,18 +123,56 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
                         let outputs = list_outputs();
                         let hypr_sig = detect_instance_signature();
                         let lease = state.lease.lock().await.clone();
+                        let focus = state.focus.lock().await.current().clone();
                         let latest_seq = state.seq.load(Ordering::SeqCst);
                         RpcResponse::ok(req.id, json!({
                             "protocol_version": PROTOCOL_VERSION,
                             "server": "orb-host-rs",
                             "version": env!("CARGO_PKG_VERSION"),
-                            "phase": 1,
+                            "phase": 2,
                             "hyprland_instance": hypr_sig,
                             "outputs": outputs,
                             "lease": lease,
+                            "focus": focus,
                             "latest_seq": latest_seq,
-                            "features": ["stream-viewer", "agent-discovery"],
+                            "features": ["stream-viewer", "agent-discovery", "focus-observer", "input-text"],
                         }))
+                    }
+                    "focus.get" => {
+                        let changed = {
+                            let mut obs = state.focus.lock().await;
+                            let upd = obs.poll();
+                            (upd, obs.current().clone())
+                        };
+                        if let Some(ev_state) = changed.0 {
+                            state.emit("focus.changed", None, serde_json::to_value(&ev_state).unwrap_or_default()).await;
+                        }
+                        RpcResponse::ok(req.id, serde_json::to_value(&changed.1).unwrap_or_default())
+                    }
+                    "input.text" => {
+                        let Some(text) = req.params.get("text").and_then(|v| v.as_str()) else {
+                            let rsp = RpcResponse::err(req.id, ERR_INVALID_PARAMS, "missing string param 'text'");
+                            if write_json_line(&mut wr, &rsp).await.is_err() { break; }
+                            continue;
+                        };
+                        let expected_epoch = req.params.get("expected_focus_epoch").and_then(|v| v.as_u64());
+                        let (changed, focus_snap) = {
+                            let mut obs = state.focus.lock().await;
+                            let upd = obs.poll();
+                            (upd, obs.current().clone())
+                        };
+                        if let Some(ev_state) = changed {
+                            state.emit("focus.changed", None, serde_json::to_value(&ev_state).unwrap_or_default()).await;
+                        }
+                        let locked = is_session_locked();
+                        match inject_text(text, expected_epoch, &focus_snap, locked) {
+                            Ok(()) => RpcResponse::ok(req.id, json!({
+                                "ok": true,
+                                "epoch": focus_snap.epoch,
+                                "xwayland": focus_snap.xwayland,
+                            })),
+                            Err(e) => RpcResponse::err(req.id, e.code(), e.to_string()),
+                        }
                     }
                     "host.status" => {
                         let outputs = list_outputs();
@@ -212,6 +253,28 @@ async fn main() -> Result<()> {
     tracing::info!(socket = %sock_path.display(), "orb-host listening (mode 0600)");
     let state = Arc::new(HostState::new());
     state.emit("host.started", None, json!({"version": env!("CARGO_PKG_VERSION")})).await;
+
+    // Lightweight background focus observer polling every 350 ms so Android receives focus.changed
+    // without blocking RPC handlers.
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(350));
+            loop {
+                interval.tick().await;
+                if st.events_tx.receiver_count() == 0 {
+                    continue;
+                }
+                let updated = {
+                    let mut obs = st.focus.lock().await;
+                    obs.poll()
+                };
+                if let Some(f) = updated {
+                    st.emit("focus.changed", None, serde_json::to_value(&f).unwrap_or_default()).await;
+                }
+            }
+        });
+    }
 
     loop {
         tokio::select! {
