@@ -104,10 +104,13 @@ object SshTransportSpike {
         client.connectTimeout = 10_000
         client.addHostKeyVerifier(PinnedHostKeyVerifier(pinnedHostKeySha256))
         client.connect(host, port)
-        client.connection.keepAlive.keepAliveInterval = 2
         try {
             val keyProvider = client.loadKeys(privateKeyPath)
             client.authPublickey(user, keyProvider)
+            // Switch from handshake timeout to long-lived streaming mode so idle desktops
+            // or Tailscale/cellular jitter never trigger 10s SO_TIMEOUT disconnects.
+            client.timeout = 0
+            client.connection.keepAlive.keepAliveInterval = 15
             return DualChannelConnection(client)
         } catch (t: Throwable) {
             try { client.disconnect() } catch (_: Exception) {}

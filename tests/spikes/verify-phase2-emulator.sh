@@ -165,7 +165,7 @@ export WAYLAND_DISPLAY="wayland-1"
 export HYPRLAND_INSTANCE_SIGNATURE="${HYPR_SIG}"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${UID_NUM}/bus"
 case "\${SSH_ORIGINAL_COMMAND:-}" in
-  "orbctl rpc --stdio")
+  *"orbctl rpc --stdio")
     echo \$\$ >> "${TMPD}/children.pids"
     exec "${REPO_ROOT}/host/target/debug/orbctl" --socket "${TMPD}/orb.sock" rpc --stdio
     ;;
