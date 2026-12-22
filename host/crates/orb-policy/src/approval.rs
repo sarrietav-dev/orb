@@ -165,6 +165,22 @@ pub fn classify_action(
             return RiskDecision::Deny;
         }
     }
+    if tool_l == "open_url" {
+        let url = args
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let has_valid_scheme = url.starts_with("http://") || url.starts_with("https://");
+        let has_bad_chars = url.chars().any(|c| c.is_whitespace() || c.is_control())
+            || url.contains(';')
+            || url.contains('|')
+            || url.contains('&')
+            || url.contains('`')
+            || url.contains("$(");
+        if !has_valid_scheme || has_bad_chars {
+            return RiskDecision::Deny;
+        }
+    }
     RiskDecision::Allow
 }
 
@@ -271,6 +287,10 @@ mod tests {
         assert_eq!(classify_action("shell", &json!({}), false, None), RiskDecision::Deny);
         assert_eq!(classify_action("clipboard_read", &json!({}), false, None), RiskDecision::Deny);
         assert_eq!(classify_action("open_app", &json!({"app":"foot; id"}), false, None), RiskDecision::Deny);
+        assert_eq!(classify_action("open_url", &json!({"url":"https://google.com"}), false, None), RiskDecision::Allow);
+        assert_eq!(classify_action("open_url", &json!({"url":"file:///etc/passwd"}), false, None), RiskDecision::Deny);
+        assert_eq!(classify_action("open_url", &json!({"url":"javascript:alert(1)"}), false, None), RiskDecision::Deny);
+        assert_eq!(classify_action("open_url", &json!({"url":"https://example.com;id"}), false, None), RiskDecision::Deny);
     }
 
     #[test]
