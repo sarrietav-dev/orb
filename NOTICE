@@ -1,0 +1,12 @@
+NOTICE — Third-Party Software & Specifications
+
+This repository references and validates compatibility against the following open-source projects during Phase 0. Exact pinned commits and license texts will be finalized after upstream inspection.
+
+1. Gliff (https://github.com/omacom/gliff) — MIT License
+   Pinned commit: TBD (matching installed gliff-server 0.5.1)
+
+2. Hypruse (https://github.com/IlyasKhallouki/hypruse) — MIT License
+   Pinned commit: TBD
+
+3. OpenCode (https://opencode.ai)
+   Evaluated version: v2.6.6 (npm:@opencode/cli@2.6.6)
