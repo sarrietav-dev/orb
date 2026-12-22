@@ -15,10 +15,10 @@ Key documents:
 
 ## Layout
 
-- `android/` — Phase 0 Android project (`:gliff-client` framing/CBOR/key mapper/MediaCodec/SSHJ spikes, `:app` IME + `SurfaceView` + orb overlay spike)
-- `host/` — Phase 0 TypeScript OpenCode `v2.6.6` & MCP test server spikes
+- `android/` — Android app (`:gliff-client`, `:control-client`, `:app`)
+- `host/` — Rust host server Cargo workspace (`orb-protocol`, `orb-host`, `orbctl`)
 - `protocol/` — Verified wire contracts and cross-language fixtures (`protocol/fixtures/gliff/`)
-- `tests/` — Rust Gliff fixture generator & live capture tool (`tests/gliff-fixtures/`), Omarchy focus/input spike (`tests/spikes/omarchy-focus-input-spike.py`), ephemeral `sshd` Android test runner (`tests/spikes/run-android-ssh-test.sh`)
+- `tests/` — Rust Gliff fixture generator (`tests/gliff-fixtures/`), Phase 0 TS agent spikes (`tests/spikes/phase0-ts/`), Omarchy focus/input spike (`tests/spikes/omarchy-focus-input-spike.py`), ephemeral `sshd` Android test runner (`tests/spikes/run-android-ssh-test.sh`)
 - `docs/` — Compatibility report, ADRs, dependency pins, and empirical JSON artifacts
 
 Exact reproduction commands are listed in [docs/phase-0-compatibility-report-2026-12-22.md](docs/phase-0-compatibility-report-2026-12-22.md#exact-reproduction-commands).

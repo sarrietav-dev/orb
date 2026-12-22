@@ -10,9 +10,11 @@ android/local.properties
 android/.idea/
 android/*.iml
 
-# Host TypeScript
+# Host Rust / TS artifacts
+host/target/
 host/node_modules/
 host/dist/
+tests/spikes/phase0-ts/node_modules/
 
 # Rust fixture generator
 tests/gliff-fixtures/target/
