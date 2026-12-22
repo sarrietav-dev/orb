@@ -353,6 +353,41 @@ async fn spawn_agent_task(
     Ok(backend_id)
 }
 
+async fn start_task(
+    state: Arc<HostState>,
+    req_id: String,
+    task_id: String,
+    device_id: String,
+    prompt: String,
+    backend_label: String,
+    backend_override: Option<String>,
+) -> RpcResponse {
+    let gen = state.lease.lock().await.acquire_agent(&task_id);
+    let lease_proto = state.lease.lock().await.to_protocol_state();
+    state.emit("lease.changed", Some(task_id.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+    // Note: prompt text is NOT persisted in SQLite event journal (redacted!)
+    state.emit("task.started", Some(task_id.clone()), json!({ "backend": backend_label })).await;
+    match spawn_agent_task(state.clone(), task_id.clone(), device_id, prompt, gen, backend_override).await {
+        Ok(bid) => RpcResponse::ok(req_id, json!({
+            "task_id": task_id,
+            "status": "running",
+            "lease_generation": gen,
+            "backend": bid,
+        })),
+        Err(e) => {
+            let _ = state.journal.update_task_status(&task_id, "failed", now_ms());
+            let lease_proto = {
+                let mut lm = state.lease.lock().await;
+                lm.release_to_idle(Some(&task_id));
+                lm.to_protocol_state()
+            };
+            state.emit("lease.changed", Some(task_id.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+            state.emit("task.failed", Some(task_id), json!({ "message": e.to_string() })).await;
+            RpcResponse::err(req_id, "backend_unavailable", e.to_string())
+        }
+    }
+}
+
 async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
     if let Err(e) = verify_peer_uid(&stream) {
         tracing::warn!(error = %e, "unauthorized unix socket peer");
@@ -556,35 +591,10 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
                                             RpcResponse::err(req.id, ERR_CONFLICT, format!("busy: active task {active_id}"))
                                         } else {
                                             state.cancel_active_task("replaced_by_user", false).await;
-                                            let gen = state.lease.lock().await.acquire_agent(&rec.task_id);
-                                            let lease_proto = state.lease.lock().await.to_protocol_state();
-                                            state.emit("lease.changed", Some(rec.task_id.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
-                                            // Note: prompt text is NOT persisted in SQLite event journal (redacted!)
-                                            state.emit("task.started", Some(rec.task_id.clone()), json!({ "backend": backend_label })).await;
-                                            match spawn_agent_task(state.clone(), rec.task_id.clone(), device_id, prompt, gen, backend_override).await {
-                                                Ok(bid) => RpcResponse::ok(req.id, json!({
-                                                    "task_id": rec.task_id,
-                                                    "status": "running",
-                                                    "lease_generation": gen,
-                                                    "backend": bid,
-                                                })),
-                                                Err(e) => RpcResponse::err(req.id, "backend_unavailable", e.to_string()),
-                                            }
+                                            start_task(state.clone(), req.id, rec.task_id, device_id, prompt, backend_label, backend_override).await
                                         }
                                     } else {
-                                        let gen = state.lease.lock().await.acquire_agent(&rec.task_id);
-                                        let lease_proto = state.lease.lock().await.to_protocol_state();
-                                        state.emit("lease.changed", Some(rec.task_id.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
-                                        state.emit("task.started", Some(rec.task_id.clone()), json!({ "backend": backend_label })).await;
-                                        match spawn_agent_task(state.clone(), rec.task_id.clone(), device_id, prompt, gen, backend_override).await {
-                                            Ok(bid) => RpcResponse::ok(req.id, json!({
-                                                "task_id": rec.task_id,
-                                                "status": "running",
-                                                "lease_generation": gen,
-                                                "backend": bid,
-                                            })),
-                                            Err(e) => RpcResponse::err(req.id, "backend_unavailable", e.to_string()),
-                                        }
+                                        start_task(state.clone(), req.id, rec.task_id, device_id, prompt, backend_label, backend_override).await
                                     }
                                 }
                                 Err(e) => RpcResponse::err(req.id, "internal", e.to_string()),
@@ -964,5 +974,33 @@ mod tests {
         assert!(lines[0].contains("[REDACTED PEM]"));
         assert!(!lines[0].contains("BEGIN OPENSSH"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn failed_start_releases_lease_and_marks_task_failed() {
+        let dir = std::env::temp_dir();
+        let state = Arc::new(HostState::new(
+            dir.join("orb.sock"),
+            dir.clone(),
+            PathBuf::from("orbctl"),
+            JournalStore::open_in_memory().unwrap(),
+            None,
+            false,
+        ));
+        state.journal.get_or_create_task("t-1", "ct-1", "dev-1", "no-such-backend", 100).unwrap();
+        let rsp = start_task(
+            state.clone(),
+            "1".into(),
+            "t-1".into(),
+            "dev-1".into(),
+            "hello".into(),
+            "no-such-backend".into(),
+            Some("no-such-backend".into()),
+        )
+        .await;
+        assert_eq!(rsp.error.unwrap().code, "backend_unavailable");
+        assert_eq!(state.lease.lock().await.to_protocol_state().owner, orb_protocol::LeaseOwner::None);
+        assert_eq!(state.journal.get_task("t-1").unwrap().unwrap().status, "failed");
+        assert!(state.active_task.lock().await.is_none());
     }
 }
