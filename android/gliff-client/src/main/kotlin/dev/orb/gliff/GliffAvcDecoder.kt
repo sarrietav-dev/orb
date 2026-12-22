@@ -25,6 +25,7 @@ class GliffAvcDecoder(
     private var configured = false
     private var lastFrameId: Long? = null
     private var awaitingKeyframe = true
+    private var lastStreamConfig: GliffCborCodec.ServerMessage.StreamConfig? = null
 
     var outputWidth: Int = 0
         private set
@@ -37,14 +38,20 @@ class GliffAvcDecoder(
         if (cfg.codec != GliffCborCodec.Codec.H264) {
             throw IllegalArgumentException("Unsupported codec ${cfg.codec}")
         }
+        if (lastStreamConfig == cfg && (configured || (cfg.extradata.isEmpty() && awaitingKeyframe && codec == null))) {
+            onLog("INFO", "Decoder", "duplicate StreamConfig ${cfg.width}x${cfg.height} ignored")
+            return
+        }
         width = cfg.width
         height = cfg.height
         val (sps, pps) = extractSpsPps(cfg.extradata)
         if (sps != null && pps != null) {
             initCodec(width, height, sps, pps)
+            lastStreamConfig = cfg
         } else {
             // Normal for gliff-server 0.5.1: SPS/PPS arrive in-band on the first IDR.
             releaseCodec()
+            lastStreamConfig = cfg
             awaitingKeyframe = true
             lastFrameId = null
         }
@@ -213,6 +220,7 @@ class GliffAvcDecoder(
 
     private fun releaseCodec() {
         configured = false
+        lastStreamConfig = null
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         codec = null
