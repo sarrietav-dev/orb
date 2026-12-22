@@ -282,9 +282,8 @@ fn execute_tool(name: &str, args: &Value) -> Result<Value> {
         "open_url" => {
             let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
             anyhow::ensure!(
-                (url.starts_with("http://") || url.starts_with("https://"))
-                    && !url.chars().any(|c| c.is_whitespace() || c.is_control()),
-                "invalid URL: must start with http:// or https:// with no whitespace"
+                orb_policy::is_safe_web_url(url),
+                "invalid URL: must be a plain http:// or https:// address without spaces or login details"
             );
             let env = resolve_hypr_env();
             let mut cmd = Command::new("omarchy-launch-browser");

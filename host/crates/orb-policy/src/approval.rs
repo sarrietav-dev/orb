@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+use url::Url;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +113,25 @@ const SENSITIVE_TEXT_PATTERNS: &[&str] = &[
     "dd if=",
 ];
 
+/// A plain http(s) URL without whitespace, login details or shell characters in the host.
+pub fn is_safe_web_url(raw: &str) -> bool {
+    if !(raw.starts_with("http://") || raw.starts_with("https://"))
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+        || raw.contains('`')
+        || raw.contains("$(")
+    {
+        return false;
+    }
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(|h| {
+            !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]_".contains(c))
+        })
+}
+
 /// Evaluates Orb's deterministic host-side risk policy before any MCP tool executes.
 pub fn classify_action(
     tool: &str,
@@ -170,14 +190,7 @@ pub fn classify_action(
             .get("url")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let has_valid_scheme = url.starts_with("http://") || url.starts_with("https://");
-        let has_bad_chars = url.chars().any(|c| c.is_whitespace() || c.is_control())
-            || url.contains(';')
-            || url.contains('|')
-            || url.contains('&')
-            || url.contains('`')
-            || url.contains("$(");
-        if !has_valid_scheme || has_bad_chars {
+        if !is_safe_web_url(url) {
             return RiskDecision::Deny;
         }
     }
@@ -291,6 +304,32 @@ mod tests {
         assert_eq!(classify_action("open_url", &json!({"url":"file:///etc/passwd"}), false, None), RiskDecision::Deny);
         assert_eq!(classify_action("open_url", &json!({"url":"javascript:alert(1)"}), false, None), RiskDecision::Deny);
         assert_eq!(classify_action("open_url", &json!({"url":"https://example.com;id"}), false, None), RiskDecision::Deny);
+    }
+
+    #[test]
+    fn open_url_allows_query_params_and_denies_bad_hosts() {
+        let open = |url: &str| classify_action("open_url", &json!({ "url": url }), false, None);
+        for url in [
+            "https://www.google.com/search?q=orb&hl=en",
+            "https://example.com/a;b?x=1|2",
+            "http://localhost:3000/?a=1&b=2",
+            "http://[::1]:8080/",
+        ] {
+            assert_eq!(open(url), RiskDecision::Allow, "{url}");
+        }
+        for url in [
+            "https://example.com;id",
+            "https://a.com&b",
+            "https://user:pw@example.com/",
+            "https://good.com@evil.com/",
+            "https://",
+            "https://a.com/ b",
+            "https://a.com/$(id)",
+            "https://a.com/`id`",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(open(url), RiskDecision::Deny, "{url}");
+        }
     }
 
     #[test]

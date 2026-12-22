@@ -23,6 +23,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
+url = "2"
 libc = "0.2"
 rusqlite = { version = "0.40", features = ["bundled"] }
 orb-protocol = { path = "crates/orb-protocol" }
