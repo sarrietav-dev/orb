@@ -2,6 +2,7 @@ package dev.orb.app
 
 import android.content.Context
 import android.text.InputType
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
@@ -104,23 +105,41 @@ class RemoteImeProxyView(context: Context) : View(context) {
         }
 
         override fun sendKeyEvent(event: KeyEvent): Boolean {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_ENTER -> {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_ENTER -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
                         finishComposingText()
                         view.onEditorEnter()
-                        return true
                     }
-                    KeyEvent.KEYCODE_DEL -> {
+                    return true
+                }
+                KeyEvent.KEYCODE_DEL -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
                         if (composing.isNotEmpty()) {
                             composing.deleteCharAt(composing.length - 1)
                             view.onComposingChanged(composingBuffer)
                         } else {
                             view.onDeleteBackward(1)
                         }
-                        return true
                     }
+                    return true
                 }
+            }
+            val hasNonShift = event.isCtrlPressed || event.isAltPressed || event.isMetaPressed
+            @Suppress("DEPRECATION")
+            val printable = extractPrintableText(
+                action = event.action,
+                unicodeChar = event.unicodeChar,
+                characters = event.characters,
+                hasNonShiftModifier = hasNonShift,
+            )
+            if (printable != null) {
+                finishComposingText()
+                view.onTextCommitted(printable)
+                return true
+            }
+            if (isPrintableKeyUp(event.action, event.unicodeChar, hasNonShift)) {
+                return true
             }
             return super.sendKeyEvent(event)
         }
@@ -130,5 +149,38 @@ class RemoteImeProxyView(context: Context) : View(context) {
             view.onEditorEnter()
             return true
         }
+    }
+
+    companion object {
+        fun extractPrintableText(
+            action: Int,
+            unicodeChar: Int,
+            characters: String?,
+            hasNonShiftModifier: Boolean,
+        ): String? {
+            if (hasNonShiftModifier) return null
+            @Suppress("DEPRECATION")
+            if (action == KeyEvent.ACTION_MULTIPLE && !characters.isNullOrEmpty()) {
+                return characters
+            }
+            if (action == KeyEvent.ACTION_DOWN &&
+                unicodeChar > 0 &&
+                (unicodeChar and KeyCharacterMap.COMBINING_ACCENT) == 0 &&
+                !Character.isISOControl(unicodeChar)
+            ) {
+                return String(Character.toChars(unicodeChar))
+            }
+            return null
+        }
+
+        fun isPrintableKeyUp(
+            action: Int,
+            unicodeChar: Int,
+            hasNonShiftModifier: Boolean,
+        ): Boolean = !hasNonShiftModifier &&
+            action == KeyEvent.ACTION_UP &&
+            unicodeChar > 0 &&
+            (unicodeChar and KeyCharacterMap.COMBINING_ACCENT) == 0 &&
+            !Character.isISOControl(unicodeChar)
     }
 }

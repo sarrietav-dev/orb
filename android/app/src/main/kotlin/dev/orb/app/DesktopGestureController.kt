@@ -43,8 +43,11 @@ class DesktopGestureController(
     private val longPressTimeoutMs: Long = 480L,
     private val trackpadSensitivity: Double = 1.4,
     private val scrollGain: Double = 0.85,
+    private val isKeyboardVisible: () -> Boolean = { false },
+    private val onShowKeyboard: () -> Unit = {},
+    private val twoFingerSwipeUpThresholdPx: Float = 56f,
 ) {
-    enum class TwoFingerLatch { NONE, SCROLL, PINCH_ZOOM }
+    enum class TwoFingerLatch { NONE, SCROLL, PINCH_ZOOM, SHOW_KEYBOARD }
 
     data class Ptr(val id: Long, val x: Float, val y: Float)
 
@@ -132,7 +135,9 @@ class DesktopGestureController(
             val midY = (p0.y + p1.y) / 2f
             val dMidX = midX - prevMidX
             val dMidY = midY - prevMidY
-            val cumMidDist = hypot((midX - initialMidX).toDouble(), (midY - initialMidY).toDouble()).toFloat()
+            val cumMidX = midX - initialMidX
+            val cumMidY = midY - initialMidY
+            val cumMidDist = hypot(cumMidX.toDouble(), cumMidY.toDouble()).toFloat()
             val spreadDelta = abs(spread - initialSpread)
             val scaleRatio = if (initialSpread > 1f) spread / initialSpread else 1f
 
@@ -141,8 +146,14 @@ class DesktopGestureController(
             }
 
             if (twoFingerLatch == TwoFingerLatch.NONE) {
+                val isUpwardSwipe = !isKeyboardVisible() && cumMidY < 0f && abs(cumMidY) > abs(cumMidX) * 1.35f
                 if (spreadDelta >= pinchSpreadThresholdPx && (spreadDelta > cumMidDist * 0.6f || abs(scaleRatio - 1f) >= pinchScaleThreshold)) {
                     twoFingerLatch = TwoFingerLatch.PINCH_ZOOM
+                } else if (isUpwardSwipe) {
+                    if (-cumMidY >= twoFingerSwipeUpThresholdPx) {
+                        twoFingerLatch = TwoFingerLatch.SHOW_KEYBOARD
+                        onShowKeyboard()
+                    }
                 } else if (cumMidDist >= touchSlopPx) {
                     twoFingerLatch = TwoFingerLatch.SCROLL
                 }
@@ -175,6 +186,7 @@ class DesktopGestureController(
                         onPointerAxis(GliffCborCodec.Axis.HORIZONTAL, value, null, false)
                     }
                 }
+                TwoFingerLatch.SHOW_KEYBOARD,
                 TwoFingerLatch.NONE -> Unit
             }
 
