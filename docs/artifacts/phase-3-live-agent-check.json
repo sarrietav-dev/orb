@@ -1,0 +1,24 @@
+{
+  "hello_phase": 3,
+  "idempotency_ok": true,
+  "wrong_device_rejected": true,
+  "approval_deny_ok": true,
+  "approval_deny_summary": "Action denied by user; desktop unchanged.",
+  "takeover_ok": true,
+  "orbctl_stop_ok": true,
+  "journal_mode": "0o600",
+  "claude_live": {
+    "backend": "claude",
+    "completed": true,
+    "summary": "The active monitor is HDMI-A-1 (ID 1), and it's showing workspace 5.",
+    "events_seen": [
+      "focus.changed",
+      "lease.changed",
+      "task.started",
+      "task.progress",
+      "task.progress",
+      "lease.changed",
+      "task.completed"
+    ]
+  }
+}
