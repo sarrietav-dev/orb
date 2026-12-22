@@ -89,6 +89,8 @@ impl AgentBackend for ClaudeBackend {
                 }
             };
 
+            drain_stderr(&mut child, &ctx.task_id, "claude");
+
             let stdout = match child.stdout.take() {
                 Some(s) => s,
                 None => {
@@ -151,6 +153,21 @@ impl AgentBackend for ClaudeBackend {
                     .await;
             }
         })
+    }
+}
+
+/// Reads the child's piped stderr in the background so a full pipe never blocks the agent.
+fn drain_stderr(child: &mut tokio::process::Child, task_id: &str, backend: &'static str) {
+    if let Some(stderr) = child.stderr.take() {
+        let tid_err = task_id.to_string();
+        tokio::spawn(async move {
+            let mut err_lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = err_lines.next_line().await {
+                if !line.trim().is_empty() {
+                    tracing::debug!(task_id = %tid_err, backend, stderr = %line, "agent stderr");
+                }
+            }
+        });
     }
 }
 
@@ -387,17 +404,7 @@ impl AgentBackend for OpenCodeBackend {
                 }
             };
 
-            if let Some(stderr) = child.stderr.take() {
-                let tid_err = ctx.task_id.clone();
-                tokio::spawn(async move {
-                    let mut err_lines = BufReader::new(stderr).lines();
-                    while let Ok(Some(line)) = err_lines.next_line().await {
-                        if !line.trim().is_empty() {
-                            tracing::debug!(task_id = %tid_err, backend = "opencode", stderr = %line, "agent stderr");
-                        }
-                    }
-                });
-            }
+            drain_stderr(&mut child, &ctx.task_id, "opencode");
 
             let stdout = match child.stdout.take() {
                 Some(s) => s,
@@ -703,5 +710,30 @@ impl AgentBackend for ScriptedTestBackend {
                 summary: "Desktop state verified on Omarchy.".into(),
             }).await;
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn drain_stderr_stops_noisy_child_from_blocking() {
+        let mut child = Command::new("sh")
+            .args(["-c", r#"head -c 300000 /dev/zero | tr "\0" "x" >&2; echo done"#])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        drain_stderr(&mut child, "t-1", "claude");
+        let mut stdout = child.stdout.take().unwrap();
+        let mut out = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), stdout.read_to_string(&mut out))
+            .await
+            .expect("child blocked on stderr")
+            .unwrap();
+        assert_eq!(out.trim(), "done");
     }
 }
