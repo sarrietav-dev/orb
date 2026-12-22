@@ -786,12 +786,19 @@ class MainActivity : ComponentActivity() {
         connectAttemptId++
         voiceController.stop()
         releaseModifiersSafe()
-        try { gliffClient?.close() } catch (_: Exception) {}
+        val oldGliff = gliffClient
         gliffClient = null
-        try { controlClient?.close() } catch (_: Exception) {}
+        val oldCtrl = controlClient
         controlClient = null
-        try { sshConn?.close() } catch (_: Exception) {}
+        val oldSsh = sshConn
         sshConn = null
+        if (oldGliff != null || oldCtrl != null || oldSsh != null) {
+            thread(start = true, isDaemon = true, name = "orb-teardown") {
+                try { oldGliff?.close() } catch (_: Exception) {}
+                try { oldCtrl?.close() } catch (_: Exception) {}
+                try { oldSsh?.close() } catch (_: Exception) {}
+            }
+        }
     }
 
     private fun sanitizeOutputArg(raw: String): String =

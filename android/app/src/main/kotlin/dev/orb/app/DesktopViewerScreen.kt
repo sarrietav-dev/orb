@@ -187,7 +187,11 @@ fun DesktopViewerScreen(
     LaunchedEffect(streamState) {
         showTransientPill = true
         if (streamState is GliffSessionClient.StreamState.Live) {
-            transform = transform.copy(streamWidth = streamState.width, streamHeight = streamState.height)
+            transform = transform.copy(
+                streamWidth = streamState.width,
+                streamHeight = streamState.height,
+                scaleMilli = streamState.scaleMilli,
+            )
             delay(2500)
             showTransientPill = false
         } else {

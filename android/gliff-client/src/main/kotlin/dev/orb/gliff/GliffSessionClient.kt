@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.view.Surface
 import net.schmizz.sshj.connection.channel.direct.Session
 import java.io.Closeable
-import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -28,7 +27,12 @@ class GliffSessionClient(
 ) : Closeable {
     sealed class StreamState {
         data object Connecting : StreamState()
-        data class Live(val output: String, val width: Int, val height: Int) : StreamState()
+        data class Live(
+            val output: String,
+            val width: Int,
+            val height: Int,
+            val scaleMilli: Int = 1000,
+        ) : StreamState()
         data class Disconnected(val reason: String, val fatal: Boolean = false) : StreamState()
     }
 
@@ -52,8 +56,12 @@ class GliffSessionClient(
     )
 
     private val running = AtomicBoolean(true)
-    private val writeLock = Any()
-    private val out: OutputStream = command.outputStream
+    private val txDispatcher = GliffTxDispatcher(
+        out = command.outputStream,
+        onError = { msgName, err ->
+            onLog("WARN", "Gliff", "tx error ($msgName): ${err.javaClass.simpleName}: ${err.message}")
+        },
+    )
     private val frameCount = AtomicInteger(0)
     private val lastFrameMs = AtomicLong(0L)
 
@@ -74,6 +82,7 @@ class GliffSessionClient(
 
     fun start() {
         onState(StreamState.Connecting)
+        txDispatcher.start()
         worker = thread(start = true, isDaemon = true, name = "gliff-rx") {
             runLoop()
         }
@@ -81,14 +90,7 @@ class GliffSessionClient(
 
     fun sendClientMsg(msg: GliffCborCodec.ClientMessage) {
         if (!running.get()) return
-        try {
-            val body = GliffCborCodec.encodeClient(msg)
-            synchronized(writeLock) {
-                GliffFrameCodec.writeFrame(out, body)
-            }
-        } catch (_: Exception) {
-            // rx loop handles teardown
-        }
+        txDispatcher.enqueue(msg)
     }
 
     fun sendPointerMotion(x: Double, y: Double) = sendClientMsg(GliffCborCodec.ClientMessage.PointerMotion(x, y))
@@ -170,7 +172,7 @@ class GliffSessionClient(
                         onLog("INFO", "Gliff", "StreamConfig ${msg.width}x${msg.height} scale=${msg.scaleMilli} pipe=$currentPipeline")
                         decoder.configureFromStreamConfig(msg)
                         onStreamConfig(msg)
-                        onState(StreamState.Live(activeOutput, msg.width, msg.height))
+                        onState(StreamState.Live(activeOutput, msg.width, msg.height, msg.scaleMilli))
                     }
                     is GliffCborCodec.ServerMessage.VideoFrame -> {
                         if (msg.auxLen == 0) {
@@ -210,6 +212,7 @@ class GliffSessionClient(
             }
         } finally {
             running.set(false)
+            txDispatcher.stop(sendBye = false)
             try { decoder?.close() } catch (_: Exception) {}
             try { command.close() } catch (_: Exception) {}
             onLog("INFO", "Gliff", "disconnected reason=$reason fatal=$fatal frames=${frameCount.get()}")
@@ -219,12 +222,7 @@ class GliffSessionClient(
 
     override fun close() {
         if (!running.compareAndSet(true, false)) return
-        try {
-            val body = GliffCborCodec.encodeClient(GliffCborCodec.ClientMessage.Bye)
-            synchronized(writeLock) {
-                GliffFrameCodec.writeFrame(out, body)
-            }
-        } catch (_: Exception) {}
+        txDispatcher.stop(sendBye = true)
         try { command.close() } catch (_: Exception) {}
     }
 }
