@@ -1,5 +1,6 @@
 pub mod discovery;
 pub mod hypr;
+pub mod mcp;
 
 use std::path::PathBuf;
 

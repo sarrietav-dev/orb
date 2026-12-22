@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/orb-protocol",
     "crates/orb-tools",
+    "crates/orb-policy",
+    "crates/orb-agents",
     "crates/orb-host",
 ]
 
@@ -22,5 +24,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
+rusqlite = { version = "0.40", features = ["bundled"] }
 orb-protocol = { path = "crates/orb-protocol" }
 orb-tools = { path = "crates/orb-tools" }
+orb-policy = { path = "crates/orb-policy" }
+orb-agents = { path = "crates/orb-agents" }

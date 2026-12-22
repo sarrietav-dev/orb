@@ -1,14 +1,22 @@
 package dev.orb.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import dev.orb.control.OrbControlClient
 import dev.orb.gliff.GliffKeyMapper
@@ -21,15 +29,19 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
- * Phase 2 screen-first MainActivity:
+ * Phase 3 screen-first MainActivity:
  * - Direct touch/mouse/scroll/pinch-zoom/trackpad manual control over Gliff.
- * - Focus-aware soft keyboard: auto-opens ONLY on user click within 1.2s + fresh `editable` focus.
- *   Never auto-opens on `unknown` terminals/Neovim or during agent work.
- * - Single-commit Unicode text via `orbctl input.text`, sticky modifiers with auto-release safety,
- *   and hardware/Bluetooth keyboard passthrough via `GliffKeyMapper`.
+ * - Focus-aware soft keyboard with strict editable-only auto-open & modifier auto-release.
+ * - Voice-first Orb overlay backed by Rust `orb-host` + mediated MCP gateway:
+ *   - On-device SpeechRecognizer preferred (API 31+), explicit consent for network fallback.
+ *   - RECORD_AUDIO requested ONLY on first Orb tap.
+ *   - Touching desktop during active agent work immediately revokes lease via `input.takeover`
+ *     and never replays the interrupting tap.
  */
 class MainActivity : ComponentActivity() {
     private lateinit var store: KeyStoreCredentialStore
+    private lateinit var voiceController: VoiceCaptureController
+    private lateinit var deviceId: String
 
     private var activeProfile by mutableStateOf<KeyStoreCredentialStore.HostProfile?>(null)
     private var showAddHost by mutableStateOf(true)
@@ -48,8 +60,52 @@ class MainActivity : ComponentActivity() {
     private var lastUserDesktopClickMs: Long = 0L
     private var modifierSnapshot by mutableStateOf<Map<ModifierKey, StickyKeyState>>(emptyMap())
 
+    private var orbState by mutableStateOf<OrbStateMachine.State>(OrbStateMachine.State.Idle)
+    private var busyConflictPrompt by mutableStateOf<String?>(null)
+    private var reviewBeforeSend by mutableStateOf(true)
+    private var showNetworkSpeechConsent by mutableStateOf(false)
+    private var networkSpeechAllowed = false
+    private var pendingAutoSubmitTask: String? = null
+
+    private val orbMachine: OrbStateMachine = OrbStateMachine(
+        onTakeoverRequested = {
+            releaseModifiersSafe()
+            val ctrl = controlClient
+            if (ctrl != null) {
+                thread(start = true, isDaemon = true, name = "orb-takeover") {
+                    runCatching { ctrl.inputTakeover("user_touch") }.onSuccess { res ->
+                        val tid = res.optString("revoked_task_id", "").ifBlank { null }
+                        runOnUiThread {
+                            orbMachine.onTakeoverAcked(tid)
+                            syncOrbUi()
+                        }
+                    }.onFailure {
+                        runOnUiThread {
+                            orbMachine.onTakeoverAcked(null)
+                            syncOrbUi()
+                        }
+                    }
+                }
+            } else {
+                orbMachine.onTakeoverAcked(null)
+            }
+        },
+    )
+
     private val modifierState = ModifierState { evdev, pressed ->
         gliffClient?.sendKey(evdev, pressed)
+    }
+
+    private val micPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            beginVoiceListening()
+        } else {
+            orbMachine.openTypedInput("")
+            syncOrbUi()
+            noticeMessage = "Microphone denied — type your task instead"
+        }
     }
 
     @Volatile
@@ -63,11 +119,44 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         store = KeyStoreCredentialStore(this)
+        deviceId = "android-" + android.os.Build.MODEL.filter { it.isLetterOrDigit() || it == '-' }.ifBlank { "device" }
         modifierSnapshot = modifierState.snapshot()
+
+        val prefs = getSharedPreferences("orb_ui_prefs", MODE_PRIVATE)
+        reviewBeforeSend = prefs.getBoolean("review_before_send", true)
+        networkSpeechAllowed = prefs.getBoolean("allow_network_speech", false)
+        orbMachine.reviewBeforeSend = reviewBeforeSend
+
+        voiceController = VoiceCaptureController(
+            context = this,
+            onPartial = { p ->
+                runOnUiThread {
+                    orbMachine.onPartialTranscript(p)
+                    syncOrbUi()
+                }
+            },
+            onFinal = { finalText ->
+                runOnUiThread {
+                    val autoPrompt = orbMachine.onFinalTranscript(finalText)
+                    syncOrbUi()
+                    if (autoPrompt != null) {
+                        submitAgentTask(autoPrompt, replace = false)
+                    }
+                }
+            },
+            onError = { msg ->
+                runOnUiThread {
+                    orbMachine.openTypedInput("")
+                    syncOrbUi()
+                    noticeMessage = msg
+                }
+            },
+        )
 
         if (intent.getBooleanExtra("openKeyboard", false)) {
             keyboardVisible = true
         }
+        pendingAutoSubmitTask = intent.getStringExtra("submitTask")?.takeIf { it.isNotBlank() }
 
         // Optional intent launch for reproducible QA (still enforces strict SHA-256 pinning!)
         val intentHost = intent.getStringExtra("host")
@@ -127,6 +216,9 @@ class MainActivity : ComponentActivity() {
                         keyboardVisible = keyboardVisible,
                         noticeMessage = noticeMessage,
                         modifierStates = modifierSnapshot,
+                        orbState = orbState,
+                        busyConflictPrompt = busyConflictPrompt,
+                        reviewBeforeSend = reviewBeforeSend,
                         onSurfaceReady = { surface ->
                             currentSurface = surface
                             connectSession(prof, surface)
@@ -148,10 +240,7 @@ class MainActivity : ComponentActivity() {
                             activeProfile = updated
                             currentSurface?.let { connectSession(updated, it) }
                         },
-                        onOrbClick = {
-                            // Phase 3 wires voice capture here; Phase 2 keeps quick manual keyboard toggle.
-                            updateKeyboardVisible(!keyboardVisible)
-                        },
+                        onOrbClick = { handleOrbTap() },
                         onSwitchHost = {
                             teardownSession()
                             showAddHost = true
@@ -161,9 +250,8 @@ class MainActivity : ComponentActivity() {
                         onPointerAxis = { axis, value, discrete -> gliffClient?.sendPointerAxis(axis, value, discrete) },
                         onUserDesktopClick = {
                             lastUserDesktopClickMs = SystemClock.uptimeMillis()
-                            // Strict auto-IME: check focus via host only if not already open.
                             val ctrl = controlClient
-                            if (ctrl != null) {
+                            if (ctrl != null && !orbMachine.hasActiveAgentLease()) {
                                 thread(start = true, isDaemon = true, name = "orb-focus-check") {
                                     runCatching { ctrl.focusGet() }.onSuccess { f ->
                                         runOnUiThread { applyFocusUpdate(f.optLong("epoch"), f.optString("state", "unknown"), f.optBoolean("sensitive", false)) }
@@ -171,7 +259,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        onUserDesktopTouch = { true },
+                        onUserDesktopTouch = {
+                            val allowed = orbMachine.onDesktopTouch()
+                            syncOrbUi()
+                            allowed
+                        },
                         onSetKeyboardVisible = { visible -> updateKeyboardVisible(visible) },
                         onCommitText = { text -> handleCommittedText(text) },
                         onKeyTap = { evdev -> sendKeyTap(evdev) },
@@ -184,16 +276,199 @@ class MainActivity : ComponentActivity() {
                             modifierSnapshot = modifierState.snapshot()
                         },
                         onClearNotice = { noticeMessage = null },
+                        onOpenTypedTask = {
+                            voiceController.stop()
+                            orbMachine.openTypedInput("")
+                            syncOrbUi()
+                        },
+                        onToggleReviewBeforeSend = { enabled ->
+                            reviewBeforeSend = enabled
+                            orbMachine.reviewBeforeSend = enabled
+                            prefs.edit().putBoolean("review_before_send", enabled).apply()
+                        },
+                        onCancelListening = {
+                            voiceController.stop()
+                            orbMachine.cancelLocalInput()
+                            syncOrbUi()
+                        },
+                        onSubmitPrompt = { prompt, replace -> submitAgentTask(prompt, replace) },
+                        onCancelReview = {
+                            orbMachine.cancelLocalInput()
+                            syncOrbUi()
+                        },
+                        onStopTask = { stopAgentTask() },
+                        onResumeTask = { resumeAgentTask() },
+                        onApproveAction = { tid, aid, approveOnce -> sendApprovalDecision(tid, aid, approveOnce) },
+                        onAnswerClarification = { tid, answer -> sendClarification(tid, answer) },
+                        onDismissTransientOrb = {
+                            orbMachine.dismissTransientBanner()
+                            syncOrbUi()
+                        },
+                        onDismissBusyConflict = {
+                            orbMachine.dismissBusyConflict()
+                            syncOrbUi()
+                        },
+                    )
+                }
+
+                if (showNetworkSpeechConsent) {
+                    AlertDialog(
+                        onDismissRequest = { showNetworkSpeechConsent = false },
+                        containerColor = OrbColors.SurfaceElevated,
+                        title = { Text("Enable network speech?", color = OrbColors.TextPrimary) },
+                        text = {
+                            Text(
+                                "On-device speech recognition isn't available on this device. Allow Android's network speech service, or type your task directly?",
+                                color = OrbColors.TextSecondary,
+                            )
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                showNetworkSpeechConsent = false
+                                networkSpeechAllowed = true
+                                prefs.edit().putBoolean("allow_network_speech", true).apply()
+                                beginVoiceListening()
+                            }) { Text("Allow Network Speech") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                showNetworkSpeechConsent = false
+                                orbMachine.openTypedInput("")
+                                syncOrbUi()
+                            }) { Text("Type Instead") }
+                        },
                     )
                 }
             }
         }
     }
 
+    private fun syncOrbUi() {
+        orbState = orbMachine.state
+        busyConflictPrompt = orbMachine.busyConflictPrompt
+    }
+
+    private fun handleOrbTap() {
+        when (orbMachine.state) {
+            is OrbStateMachine.State.Approval -> {
+                noticeMessage = "Tap Approve once or Deny on the confirmation dialog"
+            }
+            is OrbStateMachine.State.Listening -> {
+                voiceController.stop()
+                orbMachine.cancelLocalInput()
+                syncOrbUi()
+            }
+            is OrbStateMachine.State.Processing -> {
+                // Status pill opens the Stop/events drawer; tapping Orb directly opens quick typed input.
+                orbMachine.openTypedInput("")
+                syncOrbUi()
+            }
+            else -> {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    beginVoiceListening()
+                } else {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        }
+    }
+
+    private fun beginVoiceListening() {
+        if (!voiceController.isOnDeviceAvailable() && !networkSpeechAllowed) {
+            showNetworkSpeechConsent = true
+            return
+        }
+        if (orbMachine.startListening()) {
+            syncOrbUi()
+            voiceController.start(allowNetworkFallback = networkSpeechAllowed)
+        }
+    }
+
+    private fun submitAgentTask(prompt: String, replace: Boolean) {
+        val ctrl = controlClient
+        if (ctrl == null) {
+            noticeMessage = "Host control channel not connected"
+            return
+        }
+        val clientTaskId = "ct-" + UUID.randomUUID().toString().take(12)
+        orbMachine.dismissBusyConflict()
+        orbMachine.onTaskSubmitted("pending", "Submitting task…")
+        syncOrbUi()
+        thread(start = true, isDaemon = true, name = "orb-task-submit") {
+            try {
+                val res = ctrl.taskSubmit(prompt, clientTaskId, deviceId, replace)
+                val tid = res.optString("task_id", "task")
+                runOnUiThread {
+                    orbMachine.onTaskSubmitted(tid, "Starting agent task…")
+                    syncOrbUi()
+                }
+            } catch (e: OrbControlClient.OrbRpcException) {
+                runOnUiThread {
+                    if (e.code == "conflict") {
+                        orbMachine.onBusyConflict(prompt)
+                        syncOrbUi()
+                    } else {
+                        orbMachine.onHostEvent("task.failed", null, org.json.JSONObject().put("message", e.message))
+                        syncOrbUi()
+                    }
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    orbMachine.onHostEvent("task.failed", null, org.json.JSONObject().put("message", t.message ?: "Submit failed"))
+                    syncOrbUi()
+                }
+            }
+        }
+    }
+
+    private fun stopAgentTask() {
+        val ctrl = controlClient ?: return
+        orbMachine.resetToIdle()
+        syncOrbUi()
+        thread(start = true, isDaemon = true, name = "orb-task-cancel") {
+            runCatching { ctrl.taskCancel() }
+        }
+    }
+
+    private fun resumeAgentTask() {
+        val ctrl = controlClient ?: return
+        thread(start = true, isDaemon = true, name = "orb-task-resume") {
+            runCatching { ctrl.taskResume() }.onSuccess { res ->
+                val tid = res.optString("task_id", "")
+                runOnUiThread {
+                    orbMachine.onTaskSubmitted(tid, "Resumed by user")
+                    syncOrbUi()
+                }
+            }.onFailure {
+                runOnUiThread {
+                    orbMachine.resetToIdle()
+                    syncOrbUi()
+                }
+            }
+        }
+    }
+
+    private fun sendApprovalDecision(taskId: String, actionId: String, approveOnce: Boolean) {
+        val ctrl = controlClient ?: return
+        thread(start = true, isDaemon = true, name = "orb-approval") {
+            runCatching { ctrl.approvalRespond(actionId, taskId, deviceId, approveOnce) }.onFailure { t ->
+                runOnUiThread { noticeMessage = "Approval response failed: ${t.message}" }
+            }
+        }
+    }
+
+    private fun sendClarification(taskId: String, answer: String) {
+        val ctrl = controlClient ?: return
+        orbMachine.onTaskSubmitted(taskId, "Clarification sent")
+        syncOrbUi()
+        thread(start = true, isDaemon = true, name = "orb-clarify") {
+            runCatching { ctrl.clarificationRespond(taskId, answer) }
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // Hardware / Bluetooth keyboard passthrough when viewing live desktop.
         val gc = gliffClient
-        if (!showAddHost && gc != null && streamState is GliffSessionClient.StreamState.Live) {
+        if (!showAddHost && gc != null && streamState is GliffSessionClient.StreamState.Live && orbState !is OrbStateMachine.State.Reviewing && orbState !is OrbStateMachine.State.Clarification) {
             val evdev = GliffKeyMapper.toEvdev(event.keyCode)
             if (evdev != null && event.keyCode != KeyEvent.KEYCODE_BACK && event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
                 when (event.action) {
@@ -216,6 +491,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        voiceController.stop()
         releaseModifiersSafe()
         keyboardVisible = false
         teardownSession()
@@ -252,7 +528,6 @@ class MainActivity : ComponentActivity() {
 
     private fun handleCommittedText(text: String) {
         if (text.isEmpty()) return
-        // If a non-Shift modifier (Ctrl/Alt/Super) is latched/locked, route single ASCII char as key chord.
         if (modifierState.hasActiveNonShiftModifier() && text.length == 1) {
             val ch = text[0].uppercaseChar()
             val keyCode = KeyEvent.keyCodeFromString("KEYCODE_$ch")
@@ -270,19 +545,15 @@ class MainActivity : ComponentActivity() {
                     ctrl.inputText(text, epoch)
                 } catch (e: OrbControlClient.OrbRpcException) {
                     if (e.code == "xwayland_non_ascii_unsupported") {
-                        runOnUiThread {
-                            noticeMessage = "Non-ASCII text blocked on XWayland window (prevents corruption)"
-                        }
+                        runOnUiThread { noticeMessage = "Non-ASCII text blocked on XWayland window (prevents corruption)" }
                     } else if (e.code == "host_locked") {
                         runOnUiThread { noticeMessage = "Host screen is locked" }
                     } else if (e.code == "stale_focus") {
                         runOnUiThread { noticeMessage = "Focus changed before typing" }
                     }
-                } catch (_: Exception) {
-                }
+                } catch (_: Exception) {}
             }
         } else if (text.length == 1 && text[0].code in 32..126) {
-            // Fallback single ASCII if control RPC isn't installed
             val ch = text[0].uppercaseChar()
             val kc = KeyEvent.keyCodeFromString("KEYCODE_$ch")
             GliffKeyMapper.toEvdev(kc)?.let { sendKeyTap(it) }
@@ -298,7 +569,7 @@ class MainActivity : ComponentActivity() {
             releaseModifiersSafe()
         }
         val recentUserClick = (SystemClock.uptimeMillis() - lastUserDesktopClickMs) <= 1200L
-        if (recentUserClick && state == "editable" && !keyboardVisible) {
+        if (recentUserClick && state == "editable" && !keyboardVisible && !orbMachine.hasActiveAgentLease()) {
             keyboardVisible = true
         }
     }
@@ -326,23 +597,29 @@ class MainActivity : ComponentActivity() {
                 }
                 sshConn = conn
 
-                // Channel 2: Orb control RPC (focus observer + safe text injection)
+                // Channel 2: Orb control RPC (focus, safe text, tasks, approvals, takeover)
                 try {
                     val ctrlCmd = conn.openExec("orbctl rpc --stdio")
                     val ctrl = OrbControlClient(
                         input = ctrlCmd.inputStream,
                         output = ctrlCmd.outputStream,
                         onEvent = { ev ->
-                            if (ev.event == "focus.changed" && attempt == connectAttemptId) {
+                            if (attempt != connectAttemptId) return@OrbControlClient
+                            if (ev.event == "focus.changed") {
                                 val ep = ev.data.optLong("epoch", 0L)
                                 val st = ev.data.optString("state", "unknown")
                                 val sens = ev.data.optBoolean("sensitive", false)
                                 runOnUiThread { applyFocusUpdate(ep, st, sens) }
+                            } else {
+                                runOnUiThread {
+                                    orbMachine.onHostEvent(ev.event, ev.taskId, ev.data)
+                                    syncOrbUi()
+                                }
                             }
                         },
                     )
                     controlClient = ctrl
-                    val helloRes = ctrl.hello("android-" + android.os.Build.MODEL)
+                    val helloRes = ctrl.hello(deviceId)
                     val outArr: JSONArray? = helloRes.optJSONArray("outputs")
                     if (outArr != null) {
                         val names = List(outArr.length()) { outArr.getJSONObject(it).optString("name") }.filter { it.isNotBlank() }
@@ -369,7 +646,13 @@ class MainActivity : ComponentActivity() {
                         if (attempt == connectAttemptId) {
                             runOnUiThread {
                                 streamState = st
-                                if (st is GliffSessionClient.StreamState.Disconnected) {
+                                if (st is GliffSessionClient.StreamState.Live) {
+                                    pendingAutoSubmitTask?.let { taskPrompt ->
+                                        pendingAutoSubmitTask = null
+                                        submitAgentTask(taskPrompt, replace = false)
+                                    }
+                                } else if (st is GliffSessionClient.StreamState.Disconnected) {
+                                    voiceController.stop()
                                     releaseModifiersSafe()
                                     keyboardVisible = false
                                 }
@@ -402,6 +685,7 @@ class MainActivity : ComponentActivity() {
 
     private fun teardownSession() {
         connectAttemptId++
+        voiceController.stop()
         releaseModifiersSafe()
         try { gliffClient?.close() } catch (_: Exception) {}
         gliffClient = null
