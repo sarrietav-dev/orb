@@ -3,10 +3,13 @@ package dev.orb.app
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
+import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -64,10 +67,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -257,14 +258,22 @@ fun DesktopViewerScreen(
         ) {
             val videoVpW = with(density) { maxWidth.toPx() }
             val videoVpH = with(density) { maxHeight.toPx() }
-            LaunchedEffect(videoVpW, videoVpH) {
-                transform = transform.copy(viewportWidth = videoVpW, viewportHeight = videoVpH)
+            val effectiveTransform = if (
+                transform.viewportWidth != videoVpW || transform.viewportHeight != videoVpH
+            ) {
+                val orientationChanged = transform.viewportWidth > 0f && transform.viewportHeight > 0f &&
+                    ((transform.viewportWidth > transform.viewportHeight) != (videoVpW > videoVpH))
+                val resized = transform.copy(viewportWidth = videoVpW, viewportHeight = videoVpH)
+                if (orientationChanged) resized.reset() else resized.withZoomPan(resized.zoom, resized.panX, resized.panY)
+            } else {
+                transform
             }
-            val baseRect = transform.baseFitRect
-            val baseW = with(density) { baseRect.width.toDp() }
-            val baseH = with(density) { baseRect.height.toDp() }
-            val baseX = baseRect.left.roundToInt()
-            val baseY = baseRect.top.roundToInt()
+            latestTransform.value = effectiveTransform
+            LaunchedEffect(videoVpW, videoVpH) {
+                if (transform != effectiveTransform) {
+                    transform = effectiveTransform
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -307,53 +316,53 @@ fun DesktopViewerScreen(
                     }
                 },
         ) {
-            if (baseRect.width > 0f && baseRect.height > 0f) {
-                AndroidView(
-                    modifier = Modifier
-                        .offset { IntOffset(baseX, baseY) }
-                        .size(baseW, baseH)
-                        .graphicsLayer {
-                            scaleX = transform.zoom
-                            scaleY = transform.zoom
-                            translationX = transform.panX
-                            translationY = transform.panY
-                            transformOrigin = TransformOrigin.Center
-                        }
-                        .testTag("desktop_surface"),
-                    factory = { context ->
-                        TextureView(context).apply {
-                            isOpaque = true
-                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                private var surface: Surface? = null
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("desktop_surface"),
+                factory = { context ->
+                    TextureView(context).apply {
+                        isOpaque = false
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            private var surface: Surface? = null
 
-                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                    surface?.release()
-                                    val s = Surface(st)
-                                    surface = s
-                                    onSurfaceReady(s)
-                                }
-
-                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
-
-                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                    onSurfaceDestroyed()
-                                    surface?.release()
-                                    surface = null
-                                    return true
-                                }
-
-                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                surface?.release()
+                                val s = Surface(st)
+                                surface = s
+                                applyTextureTransform(this@apply, latestTransform.value)
+                                onSurfaceReady(s)
                             }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                applyTextureTransform(this@apply, latestTransform.value)
+                            }
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                onSurfaceDestroyed()
+                                surface?.release()
+                                surface = null
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                         }
-                    },
-                )
-            }
+                    }
+                },
+                update = { tv ->
+                    applyTextureTransform(tv, effectiveTransform)
+                },
+            )
 
             // Lightweight separate remote cursor overlay
             val cursorSnap = cursor
             val cursorBmp = cursorSnap?.bitmap
             if (streamState is GliffSessionClient.StreamState.Live && cursorSnap != null && cursorSnap.visible && cursorBmp != null) {
-                val pos = transform.logicalToScreen(cursorSnap.x, cursorSnap.y)
+                val pos = effectiveTransform.logicalToScreen(cursorSnap.x, cursorSnap.y)
                 if (pos != null) {
                     Image(
                         bitmap = cursorBmp.asImageBitmap(),
@@ -719,4 +728,19 @@ fun DesktopViewerScreen(
             onDismissBusyConflict = onDismissBusyConflict,
         )
     }
+}
+
+private fun applyTextureTransform(tv: TextureView, tf: DesktopTransform) {
+    val vpW = tf.viewportWidth
+    val vpH = tf.viewportHeight
+    val r = tf.videoRect
+    if (vpW <= 0f || vpH <= 0f || r.width <= 0f || r.height <= 0f) return
+    val m = Matrix()
+    m.setRectToRect(
+        RectF(0f, 0f, vpW, vpH),
+        RectF(r.left, r.top, r.right, r.bottom),
+        Matrix.ScaleToFit.FILL,
+    )
+    tv.setTransform(m)
+    tv.invalidate()
 }

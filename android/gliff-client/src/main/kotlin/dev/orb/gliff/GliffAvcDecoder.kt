@@ -38,7 +38,7 @@ class GliffAvcDecoder(
         if (cfg.codec != GliffCborCodec.Codec.H264) {
             throw IllegalArgumentException("Unsupported codec ${cfg.codec}")
         }
-        if (lastStreamConfig == cfg && (configured || (cfg.extradata.isEmpty() && awaitingKeyframe && codec == null))) {
+        if (isSameStreamFormat(lastStreamConfig, cfg) && (configured || (cfg.extradata.isEmpty() && awaitingKeyframe && codec == null))) {
             onLog("INFO", "Decoder", "duplicate StreamConfig ${cfg.width}x${cfg.height} ignored")
             return
         }
@@ -220,17 +220,26 @@ class GliffAvcDecoder(
 
     private fun releaseCodec() {
         configured = false
-        lastStreamConfig = null
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         codec = null
     }
 
     override fun close() {
+        lastStreamConfig = null
         releaseCodec()
     }
 
     companion object {
+        fun isSameStreamFormat(
+            a: GliffCborCodec.ServerMessage.StreamConfig?,
+            b: GliffCborCodec.ServerMessage.StreamConfig,
+        ): Boolean = a != null &&
+            a.codec == b.codec &&
+            a.width == b.width &&
+            a.height == b.height &&
+            a.extradata.contentEquals(b.extradata)
+
         data class NalUnit(val startWithPrefix: Int, val payloadStart: Int, val end: Int, val type: Int)
 
         fun splitAnnexB(data: ByteArray): List<NalUnit> {
