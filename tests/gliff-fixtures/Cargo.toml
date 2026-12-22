@@ -1,0 +1,15 @@
+[package]
+name = "orb-gliff-fixtures"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+gliff-proto = { git = "https://github.com/omacom/gliff", rev = "fc8cb3bf7e940ac8820ca16efb3735c150283061" }
+gliff-transport = { git = "https://github.com/omacom/gliff", rev = "fc8cb3bf7e940ac8820ca16efb3735c150283061" }
+anyhow = "1"
+minicbor = { version = "2", features = ["derive", "alloc"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "process", "time", "sync"] }
+bytes = "1"

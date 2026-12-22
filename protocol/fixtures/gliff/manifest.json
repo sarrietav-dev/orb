@@ -1,0 +1,260 @@
+{
+  "gliff_version": "0.5.1",
+  "gliff_commit": "fc8cb3bf7e940ac8820ca16efb3735c150283061",
+  "protocol_version": 1,
+  "header_len": 8,
+  "max_frame_body": 1048576,
+  "max_frame_payload": 134217728,
+  "fixtures": [
+    {
+      "name": "client_hello_single420",
+      "file": "client_hello_single420.bin",
+      "direction": "client",
+      "kind": "Hello",
+      "body_len": 28,
+      "payload_len": 0,
+      "total_len": 36,
+      "sha_preview_hex": "1c0000000000000082008301608581011907801904388102816a6c6f636b2d73"
+    },
+    {
+      "name": "client_pong",
+      "file": "client_pong.bin",
+      "direction": "client",
+      "kind": "Pong",
+      "body_len": 12,
+      "payload_len": 0,
+      "total_len": 20,
+      "sha_preview_hex": "0c000000000000008210811b00000193ec859e7b"
+    },
+    {
+      "name": "client_frame_ack",
+      "file": "client_frame_ack.bin",
+      "direction": "client",
+      "kind": "FrameAck",
+      "body_len": 14,
+      "payload_len": 0,
+      "total_len": 22,
+      "sha_preview_hex": "0e00000000000000820682182a1b00000193ec859ec8"
+    },
+    {
+      "name": "client_request_keyframe",
+      "file": "client_request_keyframe.bin",
+      "direction": "client",
+      "kind": "RequestKeyframe",
+      "body_len": 3,
+      "payload_len": 0,
+      "total_len": 11,
+      "sha_preview_hex": "0300000000000000820780"
+    },
+    {
+      "name": "client_key_evdev",
+      "file": "client_key_evdev.bin",
+      "direction": "client",
+      "kind": "Key",
+      "body_len": 6,
+      "payload_len": 0,
+      "total_len": 14,
+      "sha_preview_hex": "0600000000000000820282181ef5"
+    },
+    {
+      "name": "client_pointer_motion",
+      "file": "client_pointer_motion.bin",
+      "direction": "client",
+      "kind": "PointerMotion",
+      "body_len": 21,
+      "payload_len": 0,
+      "total_len": 29,
+      "sha_preview_hex": "1500000000000000820382fb4084040000000000fb4076840000000000"
+    },
+    {
+      "name": "client_pointer_button",
+      "file": "client_pointer_button.bin",
+      "direction": "client",
+      "kind": "PointerButton",
+      "body_len": 7,
+      "payload_len": 0,
+      "total_len": 15,
+      "sha_preview_hex": "0700000000000000820482190110f5"
+    },
+    {
+      "name": "client_pointer_axis",
+      "file": "client_pointer_axis.bin",
+      "direction": "client",
+      "kind": "PointerAxis",
+      "body_len": 15,
+      "payload_len": 0,
+      "total_len": 23,
+      "sha_preview_hex": "0f0000000000000082058400fbc02e00000000000020f4"
+    },
+    {
+      "name": "client_locks",
+      "file": "client_locks.bin",
+      "direction": "client",
+      "kind": "Locks",
+      "body_len": 5,
+      "payload_len": 0,
+      "total_len": 13,
+      "sha_preview_hex": "0500000000000000821182f4f5"
+    },
+    {
+      "name": "client_bye",
+      "file": "client_bye.bin",
+      "direction": "client",
+      "kind": "Bye",
+      "body_len": 3,
+      "payload_len": 0,
+      "total_len": 11,
+      "sha_preview_hex": "0300000000000000820c80"
+    },
+    {
+      "name": "server_hello_ack",
+      "file": "server_hello_ack.bin",
+      "direction": "server",
+      "kind": "HelloAck",
+      "body_len": 47,
+      "payload_len": 0,
+      "total_len": 55,
+      "sha_preview_hex": "2f000000000000008200840182f46848444d492d412d3181846848444d492d41"
+    },
+    {
+      "name": "server_ping",
+      "file": "server_ping.bin",
+      "direction": "server",
+      "kind": "Ping",
+      "body_len": 12,
+      "payload_len": 0,
+      "total_len": 20,
+      "sha_preview_hex": "0c00000000000000820c811b00000193ec859e7b"
+    },
+    {
+      "name": "server_stream_config_single420",
+      "file": "server_stream_config_single420.bin",
+      "direction": "server",
+      "kind": "StreamConfig",
+      "body_len": 25,
+      "payload_len": 0,
+      "total_len": 33,
+      "sha_preview_hex": "190000000000000082018b0102001907801904381903e840f619078019043818"
+    },
+    {
+      "name": "server_video_frame_idr",
+      "file": "server_video_frame_idr.bin",
+      "direction": "server",
+      "kind": "VideoFrame",
+      "body_len": 20,
+      "payload_len": 8,
+      "total_len": 36,
+      "sha_preview_hex": "14000000080000008202860119411bf581840000190780190438080000000001"
+    },
+    {
+      "name": "server_cursor_shape",
+      "file": "server_cursor_shape.bin",
+      "direction": "server",
+      "kind": "CursorShape",
+      "body_len": 9,
+      "payload_len": 16,
+      "total_len": 33,
+      "sha_preview_hex": "0900000010000000820386010202000010ffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "server_cursor_pos",
+      "file": "server_cursor_pos.bin",
+      "direction": "server",
+      "kind": "CursorPos",
+      "body_len": 23,
+      "payload_len": 0,
+      "total_len": 31,
+      "sha_preview_hex": "1700000000000000820484fb4059100000000000fb406910000000000001f5"
+    },
+    {
+      "name": "server_pong",
+      "file": "server_pong.bin",
+      "direction": "server",
+      "kind": "Pong",
+      "body_len": 7,
+      "payload_len": 0,
+      "total_len": 15,
+      "sha_preview_hex": "0700000000000000820882186418c8"
+    },
+    {
+      "name": "server_error_version",
+      "file": "server_error_version.bin",
+      "direction": "server",
+      "kind": "Error",
+      "body_len": 32,
+      "payload_len": 0,
+      "total_len": 40,
+      "sha_preview_hex": "2000000000000000820983017819436c69656e742076657273696f6e20697320"
+    },
+    {
+      "name": "server_error_setup",
+      "file": "server_error_setup.bin",
+      "direction": "server",
+      "kind": "Error",
+      "body_len": 22,
+      "payload_len": 0,
+      "total_len": 30,
+      "sha_preview_hex": "16000000000000008209831901006e6e6f2073756368206f757470757401"
+    },
+    {
+      "name": "server_error_ended_by_host",
+      "file": "server_error_ended_by_host.bin",
+      "direction": "server",
+      "kind": "Error",
+      "body_len": 26,
+      "payload_len": 0,
+      "total_len": 34,
+      "sha_preview_hex": "1a0000000000000082098319010172686f737420656e6465642073657373696f"
+    },
+    {
+      "name": "server_unknown_future_msg",
+      "file": "server_unknown_future_msg.bin",
+      "direction": "server",
+      "kind": "UnknownFuture",
+      "body_len": 5,
+      "payload_len": 16,
+      "total_len": 29,
+      "sha_preview_hex": "05000000100000008218638110abababababababababababababababab"
+    },
+    {
+      "name": "neg_oversized_body",
+      "file": "neg_oversized_body.bin",
+      "direction": "negative",
+      "kind": "OversizedBody",
+      "body_len": 1048577,
+      "payload_len": 0,
+      "total_len": 8,
+      "sha_preview_hex": "0100100000000000"
+    },
+    {
+      "name": "neg_oversized_payload",
+      "file": "neg_oversized_payload.bin",
+      "direction": "negative",
+      "kind": "OversizedPayload",
+      "body_len": 3,
+      "payload_len": 134217729,
+      "total_len": 8,
+      "sha_preview_hex": "0300000001000008"
+    },
+    {
+      "name": "neg_truncated_frame",
+      "file": "neg_truncated_frame.bin",
+      "direction": "negative",
+      "kind": "TruncatedFrame",
+      "body_len": 4,
+      "payload_len": 100,
+      "total_len": 11,
+      "sha_preview_hex": "0400000064000000820780"
+    },
+    {
+      "name": "neg_malformed_cbor",
+      "file": "neg_malformed_cbor.bin",
+      "direction": "negative",
+      "kind": "MalformedCbor",
+      "body_len": 4,
+      "payload_len": 0,
+      "total_len": 12,
+      "sha_preview_hex": "0400000000000000ffffffff"
+    }
+  ]
+}
