@@ -3,8 +3,11 @@ package dev.orb.gliff
 import android.graphics.Bitmap
 import android.view.Surface
 import net.schmizz.sshj.connection.channel.direct.Session
+import java.io.BufferedReader
 import java.io.Closeable
+import java.io.InputStreamReader
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -63,6 +66,7 @@ class GliffSessionClient(
         },
     )
     private val frameCount = AtomicInteger(0)
+    private val rxFrameCount = AtomicInteger(0)
     private val lastFrameMs = AtomicLong(0L)
 
     @Volatile
@@ -79,10 +83,28 @@ class GliffSessionClient(
     private val cursorShapes = HashMap<Long, Triple<Bitmap, Int, Int>>()
 
     private var worker: Thread? = null
+    private var stderrWorker: Thread? = null
 
     fun start() {
         onState(StreamState.Connecting)
         txDispatcher.start()
+        stderrWorker = thread(start = true, isDaemon = true, name = "gliff-stderr") {
+            try {
+                BufferedReader(InputStreamReader(command.errorStream, StandardCharsets.UTF_8)).use { reader ->
+                    while (running.get()) {
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
+                        if (trimmed.isNotEmpty() &&
+                            (trimmed.contains("WARN", ignoreCase = true) || trimmed.contains("ERROR", ignoreCase = true))
+                        ) {
+                            onLog("WARN", "GliffSrv", trimmed.take(180))
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Ignore stream closure during shutdown.
+            }
+        }
         worker = thread(start = true, isDaemon = true, name = "gliff-rx") {
             runLoop()
         }
@@ -123,7 +145,6 @@ class GliffSessionClient(
                         fpsWindowStart = now
                         onStats(StreamStats(fps, total, currentPipeline, streamW, streamH, scaleMilli, 0L))
                     }
-                    sendClientMsg(GliffCborCodec.ClientMessage.FrameAck(fid, now))
                 },
                 onKeyframeNeeded = { reason ->
                     onLog("WARN", "Gliff", "RequestKeyframe: $reason")
@@ -175,11 +196,15 @@ class GliffSessionClient(
                         onState(StreamState.Live(activeOutput, msg.width, msg.height, msg.scaleMilli))
                     }
                     is GliffCborCodec.ServerMessage.VideoFrame -> {
-                        if (msg.auxLen == 0) {
-                            decoder.submitFrame(msg, payload)
+                        rxFrameCount.incrementAndGet()
+                        val frameData = if (msg.auxLen == 0) {
+                            payload
                         } else {
-                            decoder.submitFrame(msg, payload.copyOfRange(0, msg.dataLen))
+                            payload.copyOfRange(0, msg.dataLen)
                         }
+                        decoder.submitFrame(msg, frameData)
+                        // Ack immediately like official gliff client so inflight_bytes credit never deadlocks.
+                        sendClientMsg(GliffCborCodec.ClientMessage.FrameAck(msg.frameId, System.currentTimeMillis()))
                     }
                     is GliffCborCodec.ServerMessage.CursorShape -> {
                         if (msg.width in 1..256 && msg.height in 1..256 && payload.size == msg.width * msg.height * 4) {
@@ -213,9 +238,10 @@ class GliffSessionClient(
         } finally {
             running.set(false)
             txDispatcher.stop(sendBye = false)
+            stderrWorker?.interrupt()
             try { decoder?.close() } catch (_: Exception) {}
             try { command.close() } catch (_: Exception) {}
-            onLog("INFO", "Gliff", "disconnected reason=$reason fatal=$fatal frames=${frameCount.get()}")
+            onLog("INFO", "Gliff", "disconnected reason=$reason fatal=$fatal rx=${rxFrameCount.get()} decoded=${frameCount.get()}")
             onState(StreamState.Disconnected(reason, fatal))
         }
     }
