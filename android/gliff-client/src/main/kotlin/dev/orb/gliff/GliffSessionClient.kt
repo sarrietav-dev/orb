@@ -24,6 +24,7 @@ class GliffSessionClient(
     private val onStreamConfig: (GliffCborCodec.ServerMessage.StreamConfig) -> Unit,
     private val onCursorPos: (CursorSnapshot) -> Unit = {},
     private val onStats: (StreamStats) -> Unit = {},
+    private val onLog: (level: String, tag: String, message: String) -> Unit = { _, _, _ -> },
 ) : Closeable {
     sealed class StreamState {
         data object Connecting : StreamState()
@@ -110,6 +111,9 @@ class GliffSessionClient(
                     val now = System.currentTimeMillis()
                     lastFrameMs.set(now)
                     val total = frameCount.incrementAndGet()
+                    if (total == 1) {
+                        onLog("INFO", "Gliff", "first decoded frame fid=$fid ${streamW}x${streamH} pipe=$currentPipeline")
+                    }
                     fpsWindowFrames++
                     if (now - fpsWindowStart >= 1000L) {
                         val fps = fpsWindowFrames
@@ -119,12 +123,15 @@ class GliffSessionClient(
                     }
                     sendClientMsg(GliffCborCodec.ClientMessage.FrameAck(fid, now))
                 },
-                onKeyframeNeeded = { _ ->
+                onKeyframeNeeded = { reason ->
+                    onLog("WARN", "Gliff", "RequestKeyframe: $reason")
                     sendClientMsg(GliffCborCodec.ClientMessage.RequestKeyframe)
                 },
+                onLog = onLog,
             )
 
             // 1. Send Hello (Single420 H.264, lock-state feature, no clipboard negotiation)
+            onLog("INFO", "Gliff", "sending Hello max=${maxWidth}x${maxHeight}")
             sendClientMsg(
                 GliffCborCodec.ClientMessage.Hello(
                     version = GliffCborCodec.PROTOCOL_VERSION,
@@ -140,13 +147,19 @@ class GliffSessionClient(
             )
 
             val input = command.inputStream
+            var pingCount = 0
             while (running.get()) {
                 val (msg, payload) = GliffCborCodec.readServerFrame(input)
                 when (msg) {
                     is GliffCborCodec.ServerMessage.HelloAck -> {
                         activeOutput = msg.session.output
+                        onLog("INFO", "Gliff", "HelloAck output=$activeOutput")
                     }
                     is GliffCborCodec.ServerMessage.Ping -> {
+                        pingCount++
+                        if (pingCount == 1 || pingCount % 10 == 0) {
+                            onLog("INFO", "Gliff", "Ping #$pingCount")
+                        }
                         sendClientMsg(GliffCborCodec.ClientMessage.Pong(msg.t))
                     }
                     is GliffCborCodec.ServerMessage.StreamConfig -> {
@@ -154,6 +167,7 @@ class GliffSessionClient(
                         streamH = msg.height
                         scaleMilli = msg.scaleMilli
                         currentPipeline = msg.pipeline?.name?.lowercase() ?: "?"
+                        onLog("INFO", "Gliff", "StreamConfig ${msg.width}x${msg.height} scale=${msg.scaleMilli} pipe=$currentPipeline")
                         decoder.configureFromStreamConfig(msg)
                         onStreamConfig(msg)
                         onState(StreamState.Live(activeOutput, msg.width, msg.height))
@@ -179,6 +193,7 @@ class GliffSessionClient(
                     is GliffCborCodec.ServerMessage.Error -> {
                         fatal = msg.isFatalIncompatible
                         reason = "${msg.message} (code ${msg.code})"
+                        onLog("ERROR", "Gliff", "server error fatal=$fatal: $reason")
                         break
                     }
                     is GliffCborCodec.ServerMessage.Pong,
@@ -188,13 +203,16 @@ class GliffSessionClient(
         } catch (t: Throwable) {
             if (running.get()) {
                 reason = t.message ?: t.javaClass.simpleName
+                onLog("ERROR", "Gliff", "rx error: ${t.javaClass.simpleName}: $reason")
             } else {
                 reason = "closed"
+                onLog("INFO", "Gliff", "rx loop closed cleanly")
             }
         } finally {
             running.set(false)
             try { decoder?.close() } catch (_: Exception) {}
             try { command.close() } catch (_: Exception) {}
+            onLog("INFO", "Gliff", "disconnected reason=$reason fatal=$fatal frames=${frameCount.get()}")
             onState(StreamState.Disconnected(reason, fatal))
         }
     }

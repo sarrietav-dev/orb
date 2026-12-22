@@ -17,6 +17,7 @@ class GliffAvcDecoder(
     private val surface: Surface,
     private val onFrameDecoded: (frameId: Long, ptsUs: Long, width: Int, height: Int) -> Unit,
     private val onKeyframeNeeded: (reason: String) -> Unit,
+    private val onLog: (level: String, tag: String, message: String) -> Unit = { _, _, _ -> },
 ) : AutoCloseable {
     private var codec: MediaCodec? = null
     private var width: Int = 0
@@ -56,7 +57,9 @@ class GliffAvcDecoder(
         // Detect sequence gaps without indiscriminately dropping valid consecutive P-frames.
         if (!hasIdr && expectedNext != null && frame.frameId != expectedNext) {
             awaitingKeyframe = true
-            onKeyframeNeeded("frame_id gap: expected $expectedNext, got ${frame.frameId}")
+            val reason = "frame_id gap: expected $expectedNext, got ${frame.frameId}"
+            onLog("WARN", "Decoder", reason)
+            onKeyframeNeeded(reason)
             return false
         }
 
@@ -69,8 +72,10 @@ class GliffAvcDecoder(
             val (rawSps, pps) = extractSpsPps(annexBPayload)
             if (rawSps != null && pps != null) {
                 val sps = SpsVuiPatcher.patchSpsNal(rawSps)
+                onLog("INFO", "Decoder", "SPS VUI patch applied=${sps !== rawSps}")
                 initCodec(width.coerceAtLeast(16), height.coerceAtLeast(16), sps, pps)
             } else {
+                onLog("WARN", "Decoder", "IDR missing SPS/PPS")
                 onKeyframeNeeded("IDR missing SPS/PPS")
                 return false
             }
@@ -90,7 +95,9 @@ class GliffAvcDecoder(
             inIdx = c.dequeueInputBuffer(10_000)
         }
         if (inIdx < 0) {
-            onKeyframeNeeded("decoder input buffer timeout on frame ${frame.frameId}")
+            val reason = "decoder input buffer timeout on frame ${frame.frameId}"
+            onLog("WARN", "Decoder", reason)
+            onKeyframeNeeded(reason)
             return false
         }
         val inBuf = c.getInputBuffer(inIdx) ?: return false
@@ -183,6 +190,7 @@ class GliffAvcDecoder(
         } else format.getInteger(MediaFormat.KEY_HEIGHT)
         outputWidth = cw
         outputHeight = ch
+        onLog("INFO", "Decoder", "output format changed ${cw}x${ch}")
     }
 
     private fun initCodec(w: Int, h: Int, spsWithStartCode: ByteArray, ppsWithStartCode: ByteArray) {
@@ -196,6 +204,7 @@ class GliffAvcDecoder(
         val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         c.configure(format, surface, null, 0)
         c.start()
+        onLog("INFO", "Decoder", "started ${c.name} ${w}x${h} (vuiPatched=${patchedSps !== spsWithStartCode})")
         codec = c
         configured = true
         outputWidth = w
