@@ -85,6 +85,42 @@ class GliffAvcDecoderAndroidTest {
     }
 
     @Test
+    fun rendersFirstGpuIdrFrameWithoutFlush() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val ht = HandlerThread("orb-img-reader-idr").apply { start() }
+        val handler = Handler(ht.looper)
+        val renderedImages = AtomicInteger(0)
+        val reader = ImageReader.newInstance(1904, 1072, ImageFormat.PRIVATE, 4)
+        reader.setOnImageAvailableListener({ ir ->
+            val img = ir.acquireLatestImage() ?: return@setOnImageAvailableListener
+            if (img.width > 0 && img.height > 0) renderedImages.incrementAndGet()
+            img.close()
+        }, handler)
+
+        GliffAvcDecoder(
+            surface = reader.surface,
+            onFrameDecoded = { _, _, _, _ -> },
+            onKeyframeNeeded = { },
+        ).use { decoder ->
+            ctx.assets.open("gliff/live-single420-gpu.bin").use { input ->
+                val (cfg, _) = GliffCborCodec.readServerFrame(input)
+                decoder.configureFromStreamConfig(cfg as GliffCborCodec.ServerMessage.StreamConfig)
+                val (f0, p0) = GliffCborCodec.readServerFrame(input)
+                assertTrue(decoder.submitFrame(f0 as GliffCborCodec.ServerMessage.VideoFrame, p0))
+                // Intentionally do NOT call flushAndDrain(): idle desktops emit only frame 0.
+                val deadline = System.currentTimeMillis() + 1000L
+                while (renderedImages.get() == 0 && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(20)
+                }
+                assertTrue("Expected frame 0 decoded immediately without flush, got ${decoder.decodedCount}", decoder.decodedCount >= 1)
+                assertTrue("Expected frame 0 rendered to Surface without flush, got ${renderedImages.get()}", renderedImages.get() >= 1)
+            }
+        }
+        reader.close()
+        ht.quitSafely()
+    }
+
+    @Test
     fun requestsKeyframeOnFrameIdGap() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val reader = ImageReader.newInstance(1904, 1072, ImageFormat.PRIVATE, 2)

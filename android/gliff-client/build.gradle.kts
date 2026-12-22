@@ -44,7 +44,7 @@ android {
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // SSHJ + BouncyCastle (bcprov-jdk18on avoids stripped Android system BC conflicts)
-    implementation("com.hierynomus:sshj:0.39.0")
+    api("com.hierynomus:sshj:0.39.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
     implementation("org.slf4j:slf4j-android:1.7.36")

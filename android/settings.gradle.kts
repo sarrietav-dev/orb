@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "orb-android"
-include(":gliff-client", ":app")
+include(":gliff-client", ":control-client", ":app")
