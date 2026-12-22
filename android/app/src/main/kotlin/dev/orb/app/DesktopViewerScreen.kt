@@ -99,6 +99,9 @@ fun DesktopViewerScreen(
     keyboardVisible: Boolean,
     noticeMessage: String?,
     modifierStates: Map<ModifierKey, StickyKeyState>,
+    orbState: OrbStateMachine.State,
+    busyConflictPrompt: String?,
+    reviewBeforeSend: Boolean,
     onSurfaceReady: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     onReconnect: () -> Unit,
@@ -117,6 +120,17 @@ fun DesktopViewerScreen(
     onToggleModifier: (ModifierKey) -> Unit,
     onSendChord: (List<Long>, Long) -> Unit,
     onClearNotice: () -> Unit,
+    onOpenTypedTask: () -> Unit,
+    onToggleReviewBeforeSend: (Boolean) -> Unit,
+    onCancelListening: () -> Unit,
+    onSubmitPrompt: (String, Boolean) -> Unit,
+    onCancelReview: () -> Unit,
+    onStopTask: () -> Unit,
+    onResumeTask: () -> Unit,
+    onApproveAction: (String, String, Boolean) -> Unit,
+    onAnswerClarification: (String, String) -> Unit,
+    onDismissTransientOrb: () -> Unit,
+    onDismissBusyConflict: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val config = LocalConfiguration.current
@@ -481,8 +495,19 @@ fun DesktopViewerScreen(
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(hostLabel, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = OrbColors.TextPrimary)
+                    TextButton(onClick = { showMenu = false; onOpenTypedTask() }) {
+                        Text("Type Task for Orb", color = OrbColors.Accent)
+                    }
                     TextButton(onClick = { showMenu = false; onSetKeyboardVisible(!keyboardVisible) }) {
-                        Text(if (keyboardVisible) "Hide Keyboard" else "Show Keyboard", color = OrbColors.Accent)
+                        Text(if (keyboardVisible) "Hide Keyboard" else "Show Keyboard", color = OrbColors.TextPrimary)
+                    }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Review Voice", fontSize = 12.sp, color = OrbColors.TextPrimary, modifier = Modifier.weight(1f))
+                        Switch(checked = reviewBeforeSend, onCheckedChange = onToggleReviewBeforeSend)
                     }
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp),
@@ -638,5 +663,20 @@ fun DesktopViewerScreen(
                 }
             }
         }
+
+        // Phase 3 Orb voice / task / approval / takeover overlays
+        OrbStateOverlays(
+            orbState = orbState,
+            busyConflictPrompt = busyConflictPrompt,
+            onCancelListening = onCancelListening,
+            onSubmitPrompt = onSubmitPrompt,
+            onCancelReview = onCancelReview,
+            onStopTask = onStopTask,
+            onResumeTask = onResumeTask,
+            onApproveAction = onApproveAction,
+            onAnswerClarification = onAnswerClarification,
+            onDismissTransient = onDismissTransientOrb,
+            onDismissBusyConflict = onDismissBusyConflict,
+        )
     }
 }

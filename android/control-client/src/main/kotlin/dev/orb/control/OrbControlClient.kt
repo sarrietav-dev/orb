@@ -152,6 +152,49 @@ class OrbControlClient(
         return call("input.text", params)
     }
 
+    fun taskSubmit(
+        prompt: String,
+        clientTaskId: String,
+        deviceId: String,
+        replace: Boolean = false,
+    ): JSONObject = call(
+        "task.submit",
+        JSONObject()
+            .put("prompt", prompt)
+            .put("client_task_id", clientTaskId)
+            .put("device_id", deviceId)
+            .put("replace", replace),
+        timeoutMs = 15_000L,
+    )
+
+    fun taskCancel(): JSONObject = call("task.cancel")
+
+    fun taskResume(): JSONObject = call("task.resume")
+
+    fun approvalRespond(
+        actionId: String,
+        taskId: String,
+        deviceId: String,
+        approveOnce: Boolean,
+    ): JSONObject = call(
+        "approval.respond",
+        JSONObject()
+            .put("action_id", actionId)
+            .put("task_id", taskId)
+            .put("device_id", deviceId)
+            .put("decision", if (approveOnce) "approve_once" else "deny"),
+    )
+
+    fun clarificationRespond(taskId: String, answer: String): JSONObject = call(
+        "clarification.respond",
+        JSONObject().put("task_id", taskId).put("answer", answer),
+    )
+
+    fun inputTakeover(reason: String = "user_touch"): JSONObject =
+        call("input.takeover", JSONObject().put("reason", reason))
+
+    fun inputRelease(): JSONObject = call("input.release")
+
     override fun close() {
         try {
             if (!closed.get()) {
