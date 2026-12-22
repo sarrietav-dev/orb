@@ -170,6 +170,8 @@ fun DesktopViewerScreen(
     latestStreamState.value = streamState
     val latestTrackpad = remember { mutableStateOf(trackpadMode) }
     latestTrackpad.value = trackpadMode
+    val latestKeyboardVisible = remember { mutableStateOf(keyboardVisible) }
+    latestKeyboardVisible.value = keyboardVisible
     val latestTransform = remember { mutableStateOf(transform) }
     latestTransform.value = transform
 
@@ -188,6 +190,8 @@ fun DesktopViewerScreen(
             onPointerAxis = onPointerAxis,
             onDesktopUserClick = onUserDesktopClick,
             onDragStateChanged = { dragActive = it },
+            isKeyboardVisible = { latestKeyboardVisible.value },
+            onShowKeyboard = { onSetKeyboardVisible(true) },
         )
     }
 

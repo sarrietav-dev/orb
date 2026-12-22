@@ -12,6 +12,7 @@ class DesktopGestureControllerTest {
         var live: Boolean = true,
         var trackpad: Boolean = false,
         var allowTouch: Boolean = true,
+        var keyboardVisible: Boolean = false,
     ) {
         var transform = DesktopTransform(1000f, 1000f, 1904, 1072, 992)
         val motions = mutableListOf<Pair<Double, Double>>()
@@ -19,6 +20,7 @@ class DesktopGestureControllerTest {
         val axes = mutableListOf<Triple<GliffCborCodec.Axis, Double, Boolean>>()
         var userClicks = 0
         var drags = mutableListOf<Boolean>()
+        var showKeyboardCalls = 0
 
         val controller = DesktopGestureController(
             getTransform = { transform },
@@ -31,6 +33,8 @@ class DesktopGestureControllerTest {
             onPointerAxis = { a, v, _, stop -> axes.add(Triple(a, v, stop)) },
             onDesktopUserClick = { userClicks++ },
             onDragStateChanged = { drags.add(it) },
+            isKeyboardVisible = { keyboardVisible },
+            onShowKeyboard = { showKeyboardCalls++ },
         )
     }
 
@@ -233,5 +237,47 @@ class DesktopGestureControllerTest {
         h.controller.onGestureEnd(200)
         assertTrue("Expected axis stop=true for vertical", h.axes.any { it.first == GliffCborCodec.Axis.VERTICAL && it.third })
         assertTrue("Expected no clicks on two-finger scroll", h.buttons.isEmpty())
+    }
+
+    @Test
+    fun twoFingerSwipeUpShowsKeyboardWithoutScrollingOrClicking() {
+        val h = Harness(keyboardVisible = false)
+        val vr = h.transform.videoRect
+        val cy = vr.top + vr.height / 2f
+
+        h.controller.onGestureStart(
+            listOf(DesktopGestureController.Ptr(1, 400f, cy), DesktopGestureController.Ptr(2, 500f, cy)),
+            100,
+        )
+        for (i in 1..10) {
+            val y = cy - i * 8f
+            h.controller.onGestureMove(
+                listOf(DesktopGestureController.Ptr(1, 400f, y), DesktopGestureController.Ptr(2, 500f, y)),
+                100L + i * 8L,
+            )
+        }
+        assertEquals(DesktopGestureController.TwoFingerLatch.SHOW_KEYBOARD, h.controller.currentLatch())
+        assertEquals(1, h.showKeyboardCalls)
+        h.controller.onGestureEnd(200)
+        assertTrue("Expected no scroll events when showing keyboard", h.axes.isEmpty())
+        assertTrue("Expected no clicks when showing keyboard", h.buttons.isEmpty())
+
+        // Once keyboard is visible, a two-finger upward swipe scrolls normally instead of re-triggering.
+        h.keyboardVisible = true
+        h.controller.onGestureStart(
+            listOf(DesktopGestureController.Ptr(1, 400f, cy), DesktopGestureController.Ptr(2, 500f, cy)),
+            300,
+        )
+        for (i in 1..10) {
+            val y = cy - i * 8f
+            h.controller.onGestureMove(
+                listOf(DesktopGestureController.Ptr(1, 400f, y), DesktopGestureController.Ptr(2, 500f, y)),
+                300L + i * 8L,
+            )
+        }
+        assertEquals(DesktopGestureController.TwoFingerLatch.SCROLL, h.controller.currentLatch())
+        assertEquals(1, h.showKeyboardCalls)
+        h.controller.onGestureEnd(400)
+        assertTrue("Expected scroll events when keyboard already visible", h.axes.any { !it.third })
     }
 }
