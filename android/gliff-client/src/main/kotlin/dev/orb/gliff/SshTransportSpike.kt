@@ -1,5 +1,7 @@
 package dev.orb.gliff
 
+import net.schmizz.keepalive.KeepAliveProvider
+import net.schmizz.keepalive.KeepAliveRunner
 import net.schmizz.sshj.DefaultConfig
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.common.SecurityUtils
@@ -91,6 +93,16 @@ object SshTransportSpike {
         return captured
     }
 
+    internal fun newStreamingClient(): SSHClient {
+        // Must be set before connect(): SSHJ starts the keepalive thread in onConnect only if the
+        // interval is already > 0. KEEP_ALIVE (not the default HEARTBEAT) notices missing replies.
+        val config = DefaultConfig().apply { keepAliveProvider = KeepAliveProvider.KEEP_ALIVE }
+        val client = SSHClient(config)
+        client.connection.keepAlive.keepAliveInterval = 15
+        (client.connection.keepAlive as KeepAliveRunner).maxAliveCount = 3
+        return client
+    }
+
     fun connect(
         host: String,
         port: Int,
@@ -100,7 +112,7 @@ object SshTransportSpike {
         onLog: (level: String, tag: String, message: String) -> Unit = { _, _, _ -> },
     ): DualChannelConnection {
         ensureBouncyCastle()
-        val client = SSHClient(DefaultConfig())
+        val client = newStreamingClient()
         client.timeout = 10_000
         client.connectTimeout = 10_000
         client.addHostKeyVerifier(object : HostKeyVerifier {
@@ -127,7 +139,6 @@ object SshTransportSpike {
             // Switch from handshake timeout to long-lived streaming mode so idle desktops
             // or Tailscale/cellular jitter never trigger 10s SO_TIMEOUT disconnects.
             client.timeout = 0
-            client.connection.keepAlive.keepAliveInterval = 15
             onLog("INFO", "SSH", "auth ok in ${System.currentTimeMillis() - tAuth}ms (timeout=0, keepAlive=15s)")
             return DualChannelConnection(client)
         } catch (t: Throwable) {
