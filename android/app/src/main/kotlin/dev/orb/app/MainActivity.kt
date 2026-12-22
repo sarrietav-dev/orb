@@ -599,7 +599,10 @@ class MainActivity : ComponentActivity() {
 
                 // Channel 2: Orb control RPC (focus, safe text, tasks, approvals, takeover)
                 try {
-                    val ctrlCmd = conn.openExec("orbctl rpc --stdio")
+                    val ctrlCmd = conn.openExec(
+                        "PATH=\"\$HOME/.local/bin:/usr/local/bin:\$PATH\" XDG_RUNTIME_DIR=\"\${XDG_RUNTIME_DIR:-/run/user/\$(id -u)}\" orbctl rpc --stdio",
+                    )
+                    var ctrlRef: OrbControlClient? = null
                     val ctrl = OrbControlClient(
                         input = ctrlCmd.inputStream,
                         output = ctrlCmd.outputStream,
@@ -617,9 +620,20 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
+                        onClosed = {
+                            if (controlClient === ctrlRef) {
+                                controlClient = null
+                            }
+                        },
                     )
+                    ctrlRef = ctrl
+                    val helloRes = try {
+                        ctrl.hello(deviceId)
+                    } catch (t: Throwable) {
+                        try { ctrl.close() } catch (_: Exception) {}
+                        throw t
+                    }
                     controlClient = ctrl
-                    val helloRes = ctrl.hello(deviceId)
                     val outArr: JSONArray? = helloRes.optJSONArray("outputs")
                     if (outArr != null) {
                         val names = List(outArr.length()) { outArr.getJSONObject(it).optString("name") }.filter { it.isNotBlank() }
@@ -675,7 +689,8 @@ class MainActivity : ComponentActivity() {
                         releaseModifiersSafe()
                         streamState = GliffSessionClient.StreamState.Disconnected(
                             reason = t.message ?: t.javaClass.simpleName,
-                            fatal = t.javaClass.simpleName.contains("Transport"),
+                            fatal = (t.message?.contains("verify", ignoreCase = true) == true) ||
+                                (t.message?.contains("host key", ignoreCase = true) == true),
                         )
                     }
                 }
