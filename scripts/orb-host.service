@@ -4,6 +4,7 @@ After=graphical-session.target
 
 [Service]
 Type=simple
+Environment="RUST_LOG=orb_host=debug,orb_agents=debug,orb_tools=debug,orb_client=info"
 ExecStart=%h/.local/bin/orb-host
 Restart=on-failure
 RestartSec=2

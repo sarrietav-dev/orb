@@ -97,22 +97,41 @@ object SshTransportSpike {
         user: String,
         pinnedHostKeySha256: String,
         privateKeyPath: String,
+        onLog: (level: String, tag: String, message: String) -> Unit = { _, _, _ -> },
     ): DualChannelConnection {
         ensureBouncyCastle()
         val client = SSHClient(DefaultConfig())
         client.timeout = 10_000
         client.connectTimeout = 10_000
-        client.addHostKeyVerifier(PinnedHostKeyVerifier(pinnedHostKeySha256))
+        client.addHostKeyVerifier(object : HostKeyVerifier {
+            override fun verify(hostname: String, p: Int, key: PublicKey): Boolean {
+                val actual = sha256Fingerprint(key)
+                val ok = actual == pinnedHostKeySha256
+                if (ok) {
+                    onLog("INFO", "SSH", "host key pin matched for $hostname:$p")
+                } else {
+                    onLog("ERROR", "SSH", "host key pin MISMATCH for $hostname:$p (actual=$actual)")
+                }
+                return ok
+            }
+            override fun findExistingAlgorithms(hostname: String, p: Int): List<String> = emptyList()
+        })
+        val t0 = System.currentTimeMillis()
+        onLog("INFO", "SSH", "tcp+handshake start $host:$port")
         client.connect(host, port)
+        onLog("INFO", "SSH", "handshake ok in ${System.currentTimeMillis() - t0}ms")
         try {
+            val tAuth = System.currentTimeMillis()
             val keyProvider = client.loadKeys(privateKeyPath)
             client.authPublickey(user, keyProvider)
             // Switch from handshake timeout to long-lived streaming mode so idle desktops
             // or Tailscale/cellular jitter never trigger 10s SO_TIMEOUT disconnects.
             client.timeout = 0
             client.connection.keepAlive.keepAliveInterval = 15
+            onLog("INFO", "SSH", "auth ok in ${System.currentTimeMillis() - tAuth}ms (timeout=0, keepAlive=15s)")
             return DualChannelConnection(client)
         } catch (t: Throwable) {
+            onLog("ERROR", "SSH", "auth failed: ${t.message ?: t.javaClass.simpleName}")
             try { client.disconnect() } catch (_: Exception) {}
             throw t
         }

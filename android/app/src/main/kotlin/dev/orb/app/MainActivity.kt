@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
     private var stats by mutableStateOf<GliffSessionClient.StreamStats?>(null)
     private var outputs by mutableStateOf<List<String>>(emptyList())
     private var selectedOutput by mutableStateOf("auto")
+    private var activeAgent by mutableStateOf("")
     private var onboardingError by mutableStateOf<String?>(null)
 
     private var focusEpoch: Long = 0L
@@ -229,6 +230,7 @@ class MainActivity : ComponentActivity() {
                         stats = stats,
                         outputs = outputs,
                         selectedOutput = selectedOutput,
+                        activeAgent = activeAgent,
                         sensitiveFocus = sensitiveFocus,
                         keyboardVisible = keyboardVisible,
                         noticeMessage = noticeMessage,
@@ -414,7 +416,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun beginVoiceListening() {
-        if (!voiceController.isOnDeviceAvailable() && !networkSpeechAllowed) {
+        val onDevice = voiceController.isOnDeviceAvailable()
+        logForwarder.info("Voice", "begin listening onDevice=$onDevice allowNetwork=$networkSpeechAllowed")
+        if (!onDevice && !networkSpeechAllowed) {
             showNetworkSpeechConsent = true
             return
         }
@@ -489,6 +493,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendApprovalDecision(taskId: String, actionId: String, approveOnce: Boolean) {
+        logForwarder.info("Approval", "respond task=$taskId action=$actionId approveOnce=$approveOnce")
         val ctrl = controlClient ?: return
         thread(start = true, isDaemon = true, name = "orb-approval") {
             runCatching { ctrl.approvalRespond(actionId, taskId, deviceId, approveOnce) }.onFailure { t ->
@@ -559,6 +564,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateKeyboardVisible(visible: Boolean) {
+        logForwarder.info("IME", "keyboardVisible=$visible")
         if (!visible) {
             releaseModifiersSafe()
         }
@@ -643,6 +649,7 @@ class MainActivity : ComponentActivity() {
                     user = profile.user,
                     pinnedHostKeySha256 = profile.pinnedHostKeySha256,
                     privateKeyPath = profile.privateKeyPath,
+                    onLog = { lvl, tag, msg -> logForwarder.log(lvl, tag, msg) },
                 )
                 if (attempt != connectAttemptId) {
                     conn.close()
@@ -680,6 +687,7 @@ class MainActivity : ComponentActivity() {
                                 controlClient = null
                             }
                         },
+                        onLog = { lvl, tag, msg -> logForwarder.log(lvl, tag, msg) },
                     )
                     ctrlRef = ctrl
                     val helloRes = try {
@@ -689,7 +697,11 @@ class MainActivity : ComponentActivity() {
                         throw t
                     }
                     controlClient = ctrl
-                    logForwarder.info("Control", "hello ok phase=${helloRes.optInt("phase", 0)}")
+                    val selectedAgent = helloRes.optString("agent_selected", "")
+                    if (selectedAgent.isNotBlank()) {
+                        runOnUiThread { activeAgent = selectedAgent }
+                    }
+                    logForwarder.info("Control", "hello ok phase=${helloRes.optInt("phase", 0)} agent=${selectedAgent.ifBlank { "?" }}")
                     logForwarder.flushAsync()
                     val outArr: JSONArray? = helloRes.optJSONArray("outputs")
                     if (outArr != null) {
@@ -750,6 +762,7 @@ class MainActivity : ComponentActivity() {
                         }
                         if (attempt == connectAttemptId) runOnUiThread { stats = s }
                     },
+                    onLog = { lvl, tag, msg -> logForwarder.log(lvl, tag, msg) },
                 )
                 gliffClient = gc
                 gc.start()

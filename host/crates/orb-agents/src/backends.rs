@@ -51,6 +51,7 @@ impl AgentBackend for ClaudeBackend {
                 })
                 .await;
 
+            tracing::info!(task_id = %ctx.task_id, lease_gen = ctx.lease_generation, backend = "claude", "spawning agent");
             let mut child = match Command::new("claude")
                 .args([
                     "-p",
@@ -130,6 +131,7 @@ impl AgentBackend for ClaudeBackend {
 
             let status = child.wait().await;
             let _ = std::fs::remove_file(&cfg_path);
+            tracing::info!(task_id = %ctx.task_id, backend = "claude", cancelled, ?status, "agent exited");
 
             if cancelled {
                 let _ = tx.send(AgentEvent::Cancelled).await;
@@ -283,13 +285,226 @@ impl AgentBackend for AcpBackend {
     }
 }
 
-/// OpenCode v2.6.6 loopback HTTP/SSE adapter placeholder wired into strategy layer.
+/// OpenCode v2.6.6 isolated headless runner (`opencode run --format json --archived --auto --standalone`).
+/// Uses a private mode-0700 `OPENCODE_CONFIG_DIR` with `orb_desktop` MCP wired to `orbctl mcp-desktop`
+/// so the user's `~/.config/opencode` is never modified and built-in shell/write/edit are denied.
 pub struct OpenCodeBackend;
+
 impl AgentBackend for OpenCodeBackend {
-    fn id(&self) -> &'static str { "opencode" }
-    fn protocol(&self) -> &'static str { "opencode-http-sse" }
-    fn run_task(&self, ctx: TaskContext, tx: mpsc::Sender<AgentEvent>, cancel: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
-        AcpBackend { id_name: "opencode", binary: "opencode", args: &["acp"] }.run_task(ctx, tx, cancel)
+    fn id(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn protocol(&self) -> &'static str {
+        "opencode-run-json"
+    }
+
+    fn run_task(
+        &self,
+        ctx: TaskContext,
+        tx: mpsc::Sender<AgentEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let cfg_dir = std::env::temp_dir().join(format!("orb-oc-{}", ctx.task_id));
+            if let Err(e) = std::fs::create_dir_all(&cfg_dir) {
+                let _ = tx.send(AgentEvent::Failed { message: format!("create opencode cfg dir: {e}") }).await;
+                return;
+            }
+            if let Ok(meta) = std::fs::metadata(&cfg_dir) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o700);
+                let _ = std::fs::set_permissions(&cfg_dir, perms);
+            }
+            let oc_cfg = json!({
+                "$schema": "https://opencode.ai/config.json",
+                "mcp": {
+                    "orb_desktop": {
+                        "type": "local",
+                        "command": [
+                            ctx.orbctl_bin.display().to_string(),
+                            "--socket",
+                            ctx.socket_path.display().to_string(),
+                            "--task-id",
+                            ctx.task_id,
+                            "--lease-gen",
+                            ctx.lease_generation.to_string(),
+                            "mcp-desktop"
+                        ],
+                        "enabled": true
+                    }
+                },
+                "permission": {
+                    "bash": "deny",
+                    "shell": "deny",
+                    "write": "deny",
+                    "edit": "deny"
+                }
+            });
+            let cfg_path = cfg_dir.join("opencode.json");
+            if let Err(e) = std::fs::write(&cfg_path, serde_json::to_vec_pretty(&oc_cfg).unwrap_or_default()) {
+                let _ = std::fs::remove_dir_all(&cfg_dir);
+                let _ = tx.send(AgentEvent::Failed { message: format!("write opencode.json: {e}") }).await;
+                return;
+            }
+
+            let _ = tx
+                .send(AgentEvent::Progress {
+                    step: "starting".into(),
+                    summary: "Starting OpenCode agent".into(),
+                })
+                .await;
+
+            let full_prompt = format!("{ORB_SYSTEM_PROMPT}\n\nUser instruction: {}", ctx.prompt);
+            tracing::info!(
+                task_id = %ctx.task_id,
+                lease_gen = ctx.lease_generation,
+                backend = "opencode",
+                cfg_dir = %cfg_dir.display(),
+                "spawning opencode run --format json"
+            );
+
+            let mut child = match Command::new("opencode")
+                .args(["run", "--format", "json", "--archived", "--auto", "--standalone"])
+                .arg(&full_prompt)
+                .env("OPENCODE_CONFIG_DIR", &cfg_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::error!(task_id = %ctx.task_id, error = %e, "failed to spawn opencode");
+                    let _ = std::fs::remove_dir_all(&cfg_dir);
+                    let _ = tx
+                        .send(AgentEvent::Failed {
+                            message: format!("failed to launch opencode: {e}"),
+                        })
+                        .await;
+                    return;
+                }
+            };
+
+            if let Some(stderr) = child.stderr.take() {
+                let tid_err = ctx.task_id.clone();
+                tokio::spawn(async move {
+                    let mut err_lines = BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = err_lines.next_line().await {
+                        if !line.trim().is_empty() {
+                            tracing::debug!(task_id = %tid_err, backend = "opencode", stderr = %line, "agent stderr");
+                        }
+                    }
+                });
+            }
+
+            let stdout = match child.stdout.take() {
+                Some(s) => s,
+                None => {
+                    let _ = std::fs::remove_dir_all(&cfg_dir);
+                    let _ = tx.send(AgentEvent::Failed { message: "opencode stdout missing".into() }).await;
+                    return;
+                }
+            };
+
+            let mut lines = BufReader::new(stdout).lines();
+            let mut final_summary: Option<String> = None;
+            let mut cancelled = false;
+
+            loop {
+                tokio::select! {
+                    _ = cancel.changed() => {
+                        if *cancel.borrow() {
+                            cancelled = true;
+                            tracing::info!(task_id = %ctx.task_id, backend = "opencode", "cancelling agent");
+                            let _ = child.kill().await;
+                            break;
+                        }
+                    }
+                    line_res = lines.next_line() => {
+                        match line_res {
+                            Ok(Some(line)) => {
+                                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                                    handle_opencode_event(&ctx.task_id, &v, &tx, &mut final_summary).await;
+                                } else if !line.trim().is_empty() {
+                                    tracing::debug!(task_id = %ctx.task_id, backend = "opencode", raw = %line.chars().take(200).collect::<String>(), "non-json stdout");
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(e) => {
+                                tracing::warn!(task_id = %ctx.task_id, error = %e, "opencode stdout read error");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let status = child.wait().await;
+            let _ = std::fs::remove_dir_all(&cfg_dir);
+            tracing::info!(task_id = %ctx.task_id, backend = "opencode", cancelled, ?status, has_summary = final_summary.is_some(), "agent exited");
+
+            if cancelled {
+                let _ = tx.send(AgentEvent::Cancelled).await;
+            } else if let Some(summary) = final_summary {
+                let _ = tx.send(AgentEvent::Completed { summary }).await;
+            } else if matches!(status, Ok(s) if s.success()) {
+                let _ = tx.send(AgentEvent::Completed { summary: "OpenCode task finished.".into() }).await;
+            } else {
+                let _ = tx.send(AgentEvent::Failed { message: format!("opencode exited with {status:?}") }).await;
+            }
+        })
+    }
+}
+
+async fn handle_opencode_event(
+    task_id: &str,
+    v: &Value,
+    tx: &mpsc::Sender<AgentEvent>,
+    final_summary: &mut Option<String>,
+) {
+    let ev_type = v.get("type").and_then(Value::as_str).unwrap_or("");
+    match ev_type {
+        // Explicitly drop hidden reasoning/thinking blocks (Orb invariant).
+        "reasoning" | "thinking" | "thought" => {
+            tracing::trace!(task_id, backend = "opencode", "dropped reasoning event");
+        }
+        "tool_use" => {
+            let tool = v
+                .get("part")
+                .and_then(|p| p.get("tool"))
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .replace("orb_desktop_", "");
+            tracing::debug!(task_id, backend = "opencode", tool = %tool, "agent tool_use");
+            let _ = tx
+                .send(AgentEvent::Progress {
+                    step: tool.clone(),
+                    summary: format!("Running {tool}"),
+                })
+                .await;
+        }
+        "text" => {
+            if let Some(raw) = v.get("part").and_then(|p| p.get("text")).and_then(Value::as_str) {
+                let clean = strip_reasoning(raw);
+                if !clean.is_empty() {
+                    let short: String = clean.chars().take(220).collect();
+                    *final_summary = Some(short);
+                }
+            }
+        }
+        "error" => {
+            let msg = v
+                .get("error")
+                .and_then(|e| e.get("message").or_else(|| Some(e)))
+                .map(|x| x.to_string())
+                .unwrap_or_else(|| "opencode error".into());
+            tracing::warn!(task_id, backend = "opencode", error = %msg, "agent error event");
+        }
+        other => {
+            tracing::debug!(task_id, backend = "opencode", event = %other, "agent event");
+        }
     }
 }
 

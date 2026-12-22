@@ -245,6 +245,16 @@ fn resolve_orbctl_bin() -> PathBuf {
     PathBuf::from("orbctl")
 }
 
+fn resolve_default_agent_id(preferred: Option<&str>) -> String {
+    if let Some(p) = preferred.filter(|s| !s.trim().is_empty()) {
+        return p.to_string();
+    }
+    if let Some(sel) = discover_agents().selected {
+        return sel.omarchy_id;
+    }
+    "claude".into()
+}
+
 async fn spawn_agent_task(
     state: Arc<HostState>,
     task_id: String,
@@ -253,12 +263,12 @@ async fn spawn_agent_task(
     lease_gen: u64,
     backend_override: Option<String>,
 ) -> Result<String> {
-    let preferred = backend_override
-        .as_deref()
-        .or(state.preferred_agent.as_deref());
-    let backend = select_backend(preferred, state.allow_test_backend)
-        .context("requested agent backend is unavailable or disallowed")?;
+    let resolved = backend_override
+        .unwrap_or_else(|| resolve_default_agent_id(state.preferred_agent.as_deref()));
+    let backend = select_backend(Some(resolved.as_str()), state.allow_test_backend)
+        .with_context(|| format!("requested agent backend '{resolved}' is unavailable or disallowed"))?;
     let backend_id = backend.id().to_string();
+    tracing::info!(task_id = %task_id, backend = %backend_id, lease_gen, device = %device_id, "launching agent task");
 
     let (cancel_tx, cancel_rx) = watch::channel(false);
     {
@@ -385,6 +395,10 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
                     }
                 };
 
+                if req.method != "client.log" {
+                    tracing::debug!(method = %req.method, id = %req.id, device = %client_device_id, "rpc request");
+                }
+
                 let rsp = match req.method.as_str() {
                     "hello" => {
                         if !is_rpc_client {
@@ -468,12 +482,18 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
                         }
                         let locked = is_session_locked();
                         match inject_text(text, expected_epoch, &focus_snap, locked) {
-                            Ok(()) => RpcResponse::ok(req.id, json!({
-                                "ok": true,
-                                "epoch": focus_snap.epoch,
-                                "xwayland": focus_snap.xwayland,
-                            })),
-                            Err(e) => RpcResponse::err(req.id, e.code(), e.to_string()),
+                            Ok(()) => {
+                                tracing::debug!(bytes = text.len(), epoch = focus_snap.epoch, xwayland = focus_snap.xwayland, "input.text ok");
+                                RpcResponse::ok(req.id, json!({
+                                    "ok": true,
+                                    "epoch": focus_snap.epoch,
+                                    "xwayland": focus_snap.xwayland,
+                                }))
+                            }
+                            Err(e) => {
+                                tracing::warn!(bytes = text.len(), code = e.code(), error = %e, "input.text rejected");
+                                RpcResponse::err(req.id, e.code(), e.to_string())
+                            }
                         }
                     }
                     "events.resume" => {
@@ -511,7 +531,10 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
 
                             // Idempotency check BEFORE busy check
                             let new_tid = format!("t-{}", Uuid::new_v4().simple());
-                            let backend_label = backend_override.clone().or_else(|| state.preferred_agent.clone()).unwrap_or_else(|| "claude".into());
+                            let backend_label = backend_override
+                                .clone()
+                                .unwrap_or_else(|| resolve_default_agent_id(state.preferred_agent.as_deref()));
+                            tracing::info!(task_id = %new_tid, client_task_id = %client_task_id, backend = %backend_label, replace, "task.submit");
                             match state.journal.get_or_create_task(&new_tid, &client_task_id, &device_id, &backend_label, now_ms()) {
                                 Ok((rec, false)) => {
                                     // Duplicate client_task_id returns existing task cleanly.
@@ -688,10 +711,13 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
                         let locked = is_session_locked();
                         let lease_check = state.lease.lock().await.validate_agent_action(task_id, lease_gen, locked);
                         if let Err(e) = lease_check {
+                            tracing::warn!(task_id = %task_id, lease_gen, tool = %tool, reason = %e, "gate_action lease rejected");
                             RpcResponse::ok(req.id, json!({ "allowed": false, "reason": e.to_string() }))
                         } else {
                             let sensitive = { state.focus.lock().await.current().sensitive };
-                            match classify_action(tool, &args, sensitive, risk_hint) {
+                            let risk = classify_action(tool, &args, sensitive, risk_hint);
+                            tracing::info!(task_id = %task_id, lease_gen, tool = %tool, ?risk, sensitive, "gate_action classified");
+                            match risk {
                                 RiskDecision::Deny => {
                                     state.emit("task.progress", Some(task_id.into()), json!({ "step": tool, "summary": format!("Blocked unsafe action: {tool}") })).await;
                                     RpcResponse::ok(req.id, json!({ "allowed": false, "reason": "denied_by_policy" }))
@@ -783,6 +809,7 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
     // pause the agent and revoke the lease if no client reconnects within 5 seconds.
     if is_rpc_client {
         let remaining = state.connected_clients.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+        tracing::info!(device = %client_device_id, remaining, "rpc client disconnected");
         if remaining == 0 {
             let st = state.clone();
             tokio::spawn(async move {
@@ -804,7 +831,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "orb_host=info".into()),
+                .unwrap_or_else(|_| "orb_host=debug,orb_agents=debug,orb_tools=debug,orb_client=info".into()),
         )
         .with_writer(std::io::stderr)
         .init();
@@ -859,6 +886,7 @@ async fn main() -> Result<()> {
                     obs.poll()
                 };
                 if let Some(f) = updated {
+                    tracing::debug!(epoch = f.epoch, app_id = %f.app_id, state = %f.state, sensitive = f.sensitive, xwayland = f.xwayland, "focus.changed");
                     st.emit("focus.changed", None, serde_json::to_value(&f).unwrap_or_default()).await;
                 }
             }

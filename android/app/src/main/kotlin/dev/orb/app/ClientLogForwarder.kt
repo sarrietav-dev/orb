@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
  *   before buffering or sending over the existing encrypted SSH control channel (`client.log`).
  */
 class ClientLogForwarder(
-    private val maxBuffer: Int = 200,
+    private val maxBuffer: Int = 500,
     private val maxBatch: Int = 50,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val sendBatch: (JSONArray) -> Boolean,
@@ -71,13 +71,21 @@ class ClientLogForwarder(
         }
         val cleanTag = tag.replace('\n', ' ').replace('\r', ' ').trim().take(32).ifBlank { "Orb" }
         val cleanMsg = sanitize(message)
+        // Mirror to Android logcat cleanly (no-op under pure JVM unit tests)
+        runCatching {
+            when (cleanLevel) {
+                "ERROR" -> android.util.Log.e("Orb.$cleanTag", cleanMsg)
+                "WARN" -> android.util.Log.w("Orb.$cleanTag", cleanMsg)
+                else -> android.util.Log.i("Orb.$cleanTag", cleanMsg)
+            }
+        }
         synchronized(lock) {
             while (queue.size >= maxBuffer) {
                 queue.removeFirst()
             }
             queue.addLast(Entry(clockMs(), cleanLevel, cleanTag, cleanMsg))
         }
-        if (cleanLevel == "ERROR") {
+        if (cleanLevel == "ERROR" || cleanLevel == "WARN") {
             flushAsync()
         }
     }

@@ -22,6 +22,7 @@ class OrbControlClient(
     private val output: OutputStream,
     private val onEvent: (OrbEvent) -> Unit = {},
     private val onClosed: (Throwable?) -> Unit = {},
+    private val onLog: (level: String, tag: String, message: String) -> Unit = { _, _, _ -> },
 ) : Closeable {
     companion object {
         const val PROTOCOL_VERSION = 1
@@ -83,13 +84,18 @@ class OrbControlClient(
             if (seq > lastSeq) lastSeq = seq
             val taskId = if (obj.isNull("task_id")) null else obj.optString("task_id", "")
             val data = obj.optJSONObject("data") ?: JSONObject()
-            onEvent(OrbEvent(obj.getString("event"), seq, taskId?.ifEmpty { null }, data))
+            val evName = obj.getString("event")
+            onLog("INFO", "RPC", "event=$evName seq=$seq task=${taskId ?: "-"}")
+            onEvent(OrbEvent(evName, seq, taskId?.ifEmpty { null }, data))
         } else if (obj.has("id")) {
             val id = obj.getString("id")
             val cb = pending.remove(id) ?: return
             if (obj.has("error") && !obj.isNull("error")) {
                 val err = obj.getJSONObject("error")
-                cb(Result.failure(OrbRpcException(err.optString("code", "error"), err.optString("message", "RPC error"))))
+                val code = err.optString("code", "error")
+                val msg = err.optString("message", "RPC error")
+                onLog("WARN", "RPC", "error id=$id code=$code msg=$msg")
+                cb(Result.failure(OrbRpcException(code, msg)))
             } else {
                 cb(Result.success(obj.optJSONObject("result") ?: JSONObject()))
             }
@@ -130,7 +136,10 @@ class OrbControlClient(
             }
         }
         pending.remove(id)
-        val finalOutcome = outcome ?: throw IOException("RPC timeout waiting for $method")
+        val finalOutcome = outcome ?: run {
+            onLog("WARN", "RPC", "timeout waiting for method=$method id=$id")
+            throw IOException("RPC timeout waiting for $method")
+        }
         return finalOutcome.getOrThrow()
     }
 
@@ -216,6 +225,9 @@ class OrbControlClient(
 
     private fun closeInternal(cause: Throwable?) {
         if (!closed.compareAndSet(false, true)) return
+        if (cause != null) {
+            onLog("WARN", "RPC", "closed with error: ${cause.javaClass.simpleName}: ${cause.message}")
+        }
         val err = cause ?: IOException("Control channel closed")
         pending.values.forEach { it(Result.failure(err)) }
         pending.clear()

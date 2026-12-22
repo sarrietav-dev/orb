@@ -95,6 +95,7 @@ fun DesktopViewerScreen(
     stats: GliffSessionClient.StreamStats?,
     outputs: List<String>,
     selectedOutput: String,
+    activeAgent: String,
     sensitiveFocus: Boolean,
     keyboardVisible: Boolean,
     noticeMessage: String?,
@@ -497,6 +498,9 @@ fun DesktopViewerScreen(
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(hostLabel, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = OrbColors.TextPrimary)
+                    if (activeAgent.isNotBlank()) {
+                        Text("Agent: $activeAgent", fontSize = 11.sp, color = OrbColors.TextSecondary, fontFamily = FontFamily.Monospace)
+                    }
                     TextButton(onClick = { showMenu = false; onOpenTypedTask() }) {
                         Text("Type Task for Orb", color = OrbColors.Accent)
                     }
