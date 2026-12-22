@@ -1,5 +1,8 @@
 package dev.orb.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,12 +36,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.orb.gliff.KeyStoreCredentialStore
+import dev.orb.gliff.SshKeyTools
 import dev.orb.gliff.SshTransportSpike
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -52,16 +59,21 @@ fun AddComputerScreen(
     onConnect: (KeyStoreCredentialStore.HostProfile) -> Unit,
     initialError: String? = null,
 ) {
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    var savedHosts by remember(existingHosts) { mutableStateOf(existingHosts) }
     var label by remember { mutableStateOf("Omarchy Desktop") }
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("22") }
     var user by remember { mutableStateOf("sebas") }
     var output by remember { mutableStateOf("auto") }
     var privateKeyPem by remember { mutableStateOf("") }
+    var publicKeyLine by remember { mutableStateOf<String?>(null) }
+    var copiedNotice by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf(initialError) }
     var probing by remember { mutableStateOf(false) }
     var pendingFingerprint by remember { mutableStateOf<String?>(null) }
+    var validatedPrivateKeyPem by remember { mutableStateOf<String?>(null) }
 
     Box(
         modifier = Modifier
@@ -90,18 +102,39 @@ fun AddComputerScreen(
                     color = OrbColors.TextSecondary,
                 )
 
-                if (existingHosts.isNotEmpty()) {
+                if (savedHosts.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text("Saved Computers", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = OrbColors.TextSecondary)
-                    existingHosts.forEach { profile ->
-                        OutlinedButton(
-                            onClick = { onConnect(profile) },
+                    savedHosts.forEach { profile ->
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(profile.label, color = OrbColors.TextPrimary)
-                                Text("${profile.user}@${profile.host}:${profile.port}", fontSize = 11.sp, color = OrbColors.TextSecondary)
+                            OutlinedButton(
+                                onClick = { onConnect(profile) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(profile.label, color = OrbColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${profile.user}@${profile.host}:${profile.port}",
+                                        fontSize = 11.sp,
+                                        color = OrbColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    store.deleteHost(profile.id)
+                                    savedHosts = store.loadHosts()
+                                },
+                                modifier = Modifier.testTag("btn_delete_host"),
+                            ) {
+                                Text("✕", color = OrbColors.Danger, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -132,22 +165,110 @@ fun AddComputerScreen(
                     OutlinedTextField(value = user, onValueChange = { user = it.trim() }, label = { Text("SSH User") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = output, onValueChange = { output = it.trim() }, label = { Text("Output") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("SSH Client Key (Ed25519)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = OrbColors.TextSecondary)
+                    TextButton(
+                        onClick = {
+                            errorMsg = null
+                            copiedNotice = false
+                            val kp = SshKeyTools.generateEd25519KeyPair("orb-android")
+                            privateKeyPem = kp.privateKeyPem
+                            publicKeyLine = kp.publicKeyLine
+                            validatedPrivateKeyPem = kp.privateKeyPem
+                        },
+                        modifier = Modifier.testTag("btn_generate_key"),
+                    ) {
+                        Text("Generate Ed25519 Key", color = OrbColors.Accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
+                }
+
                 OutlinedTextField(
                     value = privateKeyPem,
-                    onValueChange = { privateKeyPem = it },
+                    onValueChange = {
+                        privateKeyPem = it
+                        validatedPrivateKeyPem = null
+                        copiedNotice = false
+                        if (it.isBlank()) publicKeyLine = null
+                    },
                     label = { Text("Ed25519 Private Key (OpenSSH PEM)") },
+                    placeholder = { Text("Tap Generate Ed25519 Key or paste private key") },
                     modifier = Modifier.fillMaxWidth().height(92.dp),
                     maxLines = 4,
                 )
+
+                publicKeyLine?.let { pub ->
+                    Surface(
+                        color = Color(0xFF15241C),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "Public key (add to ~/.ssh/authorized_keys on Omarchy):",
+                                fontSize = 11.sp,
+                                color = OrbColors.Success,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                pub,
+                                fontSize = 10.sp,
+                                color = OrbColors.TextPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    if (copiedNotice) "Copied! Append to authorized_keys." else "echo '<key>' >> ~/.ssh/authorized_keys",
+                                    fontSize = 10.sp,
+                                    color = if (copiedNotice) OrbColors.Success else OrbColors.TextSecondary,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = {
+                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Orb SSH Public Key", pub))
+                                    copiedNotice = true
+                                }) {
+                                    Text("Copy Public Key", fontSize = 11.sp, color = OrbColors.Accent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
 
                 errorMsg?.let {
                     Text(it, color = OrbColors.Danger, fontSize = 12.sp)
                 }
 
                 Button(
-                    enabled = !probing && host.isNotBlank() && user.isNotBlank(),
+                    enabled = !probing && host.isNotBlank() && user.isNotBlank() && privateKeyPem.isNotBlank(),
                     onClick = {
                         errorMsg = null
+                        val keyCheck = SshKeyTools.normalizeAndValidatePrivateKeyPem(privateKeyPem, "orb-android")
+                        if (keyCheck.isFailure) {
+                            errorMsg = keyCheck.exceptionOrNull()?.message ?: "Invalid SSH private key"
+                            return@Button
+                        }
+                        val norm = keyCheck.getOrThrow()
+                        privateKeyPem = norm.privateKeyPem
+                        publicKeyLine = norm.publicKeyLine
+                        validatedPrivateKeyPem = norm.privateKeyPem
+
                         probing = true
                         val p = port.toIntOrNull() ?: 22
                         scope.launch {
@@ -211,7 +332,8 @@ fun AddComputerScreen(
             confirmButton = {
                 Button(onClick = {
                     val id = UUID.randomUUID().toString()
-                    val keyPath = if (privateKeyPem.isNotBlank()) store.importPrivateKeyPem(id, privateKeyPem) else ""
+                    val pemToSave = validatedPrivateKeyPem ?: privateKeyPem
+                    val keyPath = store.importPrivateKeyPem(id, pemToSave)
                     val profile = KeyStoreCredentialStore.HostProfile(
                         id = id,
                         label = label.ifBlank { host },
@@ -224,6 +346,7 @@ fun AddComputerScreen(
                     )
                     val updated = store.loadHosts() + profile
                     store.saveHosts(updated)
+                    savedHosts = updated
                     store.setLastHostId(id)
                     pendingFingerprint = null
                     onConnect(profile)
