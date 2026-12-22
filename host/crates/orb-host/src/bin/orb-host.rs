@@ -1,68 +1,161 @@
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use orb_agents::registry::select_backend;
+use orb_agents::{AgentEvent, TaskContext};
+use orb_host::default_socket_path;
 use orb_host::discovery::discover_agents;
 use orb_host::hypr::{detect_instance_signature, list_outputs};
-use orb_host::default_socket_path;
+use orb_policy::{
+    classify_action, ApprovalDecision, ApprovalManager, JournalStore, LeaseManager, RiskDecision,
+};
 use orb_protocol::{
-    parse_request, read_bounded_line, write_json_line, LeaseOwner, LeaseState, ProtocolError,
-    RpcEvent, RpcResponse, ERR_INVALID_JSON, ERR_INVALID_PARAMS, ERR_LINE_TOO_LONG,
+    parse_request, read_bounded_line, write_json_line, ProtocolError, RpcEvent, RpcResponse,
+    ERR_CONFLICT, ERR_HOST_LOCKED, ERR_INVALID_JSON, ERR_INVALID_PARAMS, ERR_LINE_TOO_LONG,
     ERR_UNKNOWN_METHOD, ERR_UNSUPPORTED_VERSION, PROTOCOL_VERSION,
 };
 use orb_tools::{inject_text, is_session_locked, FocusObserver};
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
+use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(name = "orb-host", version, about = "Orb host daemon (Phase 1+ Rust service)")]
+#[command(name = "orb-host", version, about = "Orb host daemon (Rust service)")]
 struct Cli {
     /// Override Unix socket path (defaults to $XDG_RUNTIME_DIR/orb/orb.sock)
     #[arg(long)]
     socket: Option<PathBuf>,
+
+    /// Override state directory for SQLite journal (defaults to $XDG_STATE_HOME/orb)
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+
+    /// Explicitly select agent strategy (claude, opencode, copilot, agy, omp, pi, codex)
+    #[arg(long)]
+    agent: Option<String>,
+
+    /// Allow deterministic scripted-test backend (for automated tests only)
+    #[arg(long)]
+    allow_test_backend: bool,
+}
+
+fn default_state_dir() -> PathBuf {
+    if let Ok(s) = std::env::var("XDG_STATE_HOME") {
+        if !s.trim().is_empty() {
+            return PathBuf::from(s).join("orb");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".local/state/orb")
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+struct ActiveTask {
+    task_id: String,
+    device_id: String,
+    cancel_tx: watch::Sender<bool>,
+    paused: bool,
 }
 
 struct HostState {
-    seq: AtomicU64,
-    lease: Mutex<LeaseState>,
+    socket_path: PathBuf,
+    orbctl_bin: PathBuf,
+    preferred_agent: Option<String>,
+    allow_test_backend: bool,
+    journal: JournalStore,
+    lease: Mutex<LeaseManager>,
+    approvals: Mutex<ApprovalManager>,
+    approval_waiters: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    active_task: Mutex<Option<ActiveTask>>,
     focus: Mutex<FocusObserver>,
     events_tx: broadcast::Sender<RpcEvent>,
-    history: Mutex<Vec<RpcEvent>>,
+    connected_clients: AtomicUsize,
 }
 
 impl HostState {
-    fn new() -> Self {
-        let (events_tx, _) = broadcast::channel(256);
+    fn new(
+        socket_path: PathBuf,
+        orbctl_bin: PathBuf,
+        journal: JournalStore,
+        preferred_agent: Option<String>,
+        allow_test_backend: bool,
+    ) -> Self {
+        let (events_tx, _) = broadcast::channel(512);
         Self {
-            seq: AtomicU64::new(0),
-            lease: Mutex::new(LeaseState {
-                owner: LeaseOwner::None,
-                generation: 0,
-                task_id: None,
-            }),
+            socket_path,
+            orbctl_bin,
+            preferred_agent,
+            allow_test_backend,
+            journal,
+            lease: Mutex::new(LeaseManager::new()),
+            approvals: Mutex::new(ApprovalManager::new()),
+            approval_waiters: Mutex::new(HashMap::new()),
+            active_task: Mutex::new(None),
             focus: Mutex::new(FocusObserver::new()),
             events_tx,
-            history: Mutex::new(Vec::new()),
+            connected_clients: AtomicUsize::new(0),
         }
     }
 
-    async fn emit(&self, event: &str, task_id: Option<String>, data: serde_json::Value) -> RpcEvent {
-        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+    async fn emit(&self, event: &str, task_id: Option<String>, data: Value) -> RpcEvent {
+        let seq = self
+            .journal
+            .append_event(task_id.as_deref(), event, &data, now_ms())
+            .unwrap_or(0)
+            .max(0) as u64;
         let ev = RpcEvent::new(event, seq, task_id, data);
-        {
-            let mut h = self.history.lock().await;
-            if h.len() >= 256 {
-                h.remove(0);
-            }
-            h.push(ev.clone());
-        }
         let _ = self.events_tx.send(ev.clone());
         ev
+    }
+
+    async fn cancel_active_task(&self, reason: &str, mark_paused: bool) -> Option<String> {
+        let active = {
+            let mut slot = self.active_task.lock().await;
+            if let Some(t) = slot.as_mut() {
+                let _ = t.cancel_tx.send(true);
+                t.paused = mark_paused;
+                let tid = t.task_id.clone();
+                if !mark_paused {
+                    slot.take();
+                }
+                Some(tid)
+            } else {
+                None
+            }
+        };
+        if let Some(tid) = active.clone() {
+            {
+                let mut appr = self.approvals.lock().await;
+                appr.cancel_for_task(&tid);
+            }
+            {
+                let mut waiters = self.approval_waiters.lock().await;
+                for (_, tx) in waiters.drain() {
+                    let _ = tx.send(false);
+                }
+            }
+            let status = if mark_paused { "paused" } else { "cancelled" };
+            let _ = self.journal.update_task_status(&tid, status, now_ms());
+            if mark_paused {
+                self.emit("task.paused", Some(tid.clone()), json!({ "reason": reason })).await;
+            } else {
+                self.emit("task.cancelled", Some(tid.clone()), json!({ "reason": reason })).await;
+            }
+        }
+        active
     }
 }
 
@@ -78,6 +171,114 @@ fn verify_peer_uid(stream: &UnixStream) -> Result<()> {
     Ok(())
 }
 
+fn resolve_orbctl_bin() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe.with_file_name("orbctl");
+        if sibling.exists() {
+            return sibling;
+        }
+    }
+    PathBuf::from("orbctl")
+}
+
+async fn spawn_agent_task(
+    state: Arc<HostState>,
+    task_id: String,
+    device_id: String,
+    prompt: String,
+    lease_gen: u64,
+    backend_override: Option<String>,
+) -> Result<String> {
+    let preferred = backend_override
+        .as_deref()
+        .or(state.preferred_agent.as_deref());
+    let backend = select_backend(preferred, state.allow_test_backend)
+        .context("requested agent backend is unavailable or disallowed")?;
+    let backend_id = backend.id().to_string();
+
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    {
+        let mut slot = state.active_task.lock().await;
+        *slot = Some(ActiveTask {
+            task_id: task_id.clone(),
+            device_id: device_id.clone(),
+            cancel_tx,
+            paused: false,
+        });
+    }
+
+    let (ev_tx, mut ev_rx) = mpsc::channel::<AgentEvent>(64);
+    let ctx = TaskContext {
+        task_id: task_id.clone(),
+        prompt,
+        device_id,
+        lease_generation: lease_gen,
+        socket_path: state.socket_path.clone(),
+        orbctl_bin: state.orbctl_bin.clone(),
+    };
+    let _handle = backend.run_task(ctx, ev_tx, cancel_rx);
+
+    let st = state.clone();
+    let tid = task_id.clone();
+    tokio::spawn(async move {
+        while let Some(ev) = ev_rx.recv().await {
+            match ev {
+                AgentEvent::Progress { step, summary } => {
+                    st.emit("task.progress", Some(tid.clone()), json!({ "step": step, "summary": summary })).await;
+                }
+                AgentEvent::Clarification { question, options } => {
+                    let _ = st.journal.update_task_status(&tid, "waiting_clarification", now_ms());
+                    st.emit("clarification.requested", Some(tid.clone()), json!({ "question": question, "options": options })).await;
+                }
+                AgentEvent::Completed { summary } => {
+                    let _ = st.journal.update_task_status(&tid, "completed", now_ms());
+                    {
+                        let mut slot = st.active_task.lock().await;
+                        if slot.as_ref().map(|t| t.task_id.as_str()) == Some(tid.as_str()) {
+                            slot.take();
+                        }
+                    }
+                    let lease_proto = {
+                        let mut lm = st.lease.lock().await;
+                        lm.release_to_idle(Some(&tid));
+                        lm.to_protocol_state()
+                    };
+                    st.emit("lease.changed", Some(tid.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+                    st.emit("task.completed", Some(tid.clone()), json!({ "summary": summary })).await;
+                    break;
+                }
+                AgentEvent::Failed { message } => {
+                    let _ = st.journal.update_task_status(&tid, "failed", now_ms());
+                    {
+                        let mut slot = st.active_task.lock().await;
+                        if slot.as_ref().map(|t| t.task_id.as_str()) == Some(tid.as_str()) {
+                            slot.take();
+                        }
+                    }
+                    let lease_proto = {
+                        let mut lm = st.lease.lock().await;
+                        lm.release_to_idle(Some(&tid));
+                        lm.to_protocol_state()
+                    };
+                    st.emit("lease.changed", Some(tid.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+                    st.emit("task.failed", Some(tid.clone()), json!({ "message": message })).await;
+                    break;
+                }
+                AgentEvent::Cancelled => {
+                    let lease_proto = {
+                        let lm = st.lease.lock().await;
+                        lm.to_protocol_state()
+                    };
+                    st.emit("lease.changed", Some(tid.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+                    break;
+                }
+            }
+        }
+    });
+
+    Ok(backend_id)
+}
+
 async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
     if let Err(e) = verify_peer_uid(&stream) {
         tracing::warn!(error = %e, "unauthorized unix socket peer");
@@ -87,6 +288,8 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
     let (rd, mut wr) = stream.into_split();
     let mut reader = BufReader::new(rd);
     let mut ev_rx = state.events_tx.subscribe();
+    let mut is_rpc_client = false;
+    let mut client_device_id = String::from("android-local");
 
     loop {
         tokio::select! {
@@ -120,22 +323,57 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
 
                 let rsp = match req.method.as_str() {
                     "hello" => {
+                        if !is_rpc_client {
+                            is_rpc_client = true;
+                            state.connected_clients.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if let Some(d) = req.params.get("device_id").and_then(Value::as_str) {
+                            if !d.is_empty() {
+                                client_device_id = d.to_string();
+                            }
+                        }
                         let outputs = list_outputs();
                         let hypr_sig = detect_instance_signature();
-                        let lease = state.lease.lock().await.clone();
+                        let lease = state.lease.lock().await.to_protocol_state();
                         let focus = state.focus.lock().await.current().clone();
-                        let latest_seq = state.seq.load(Ordering::SeqCst);
+                        let latest_seq = state.journal.events_since(0, 1000).ok()
+                            .and_then(|v| v.last().map(|e| e.seq as u64)).unwrap_or(0);
+                        let agents = discover_agents();
                         RpcResponse::ok(req.id, json!({
                             "protocol_version": PROTOCOL_VERSION,
                             "server": "orb-host-rs",
                             "version": env!("CARGO_PKG_VERSION"),
-                            "phase": 2,
+                            "phase": 3,
                             "hyprland_instance": hypr_sig,
                             "outputs": outputs,
                             "lease": lease,
                             "focus": focus,
                             "latest_seq": latest_seq,
-                            "features": ["stream-viewer", "agent-discovery", "focus-observer", "input-text"],
+                            "agent_selected": state.preferred_agent.clone().or_else(|| agents.selected.map(|a| a.omarchy_id)),
+                            "features": [
+                                "stream-viewer",
+                                "agent-discovery",
+                                "focus-observer",
+                                "input-text",
+                                "voice-agent",
+                                "mediated-mcp",
+                                "approvals",
+                                "takeover"
+                            ],
+                        }))
+                    }
+                    "host.status" => {
+                        let outputs = list_outputs();
+                        let hypr_sig = detect_instance_signature();
+                        let agents = discover_agents();
+                        let lease = state.lease.lock().await.to_protocol_state();
+                        RpcResponse::ok(req.id, json!({
+                            "hyprland_instance": hypr_sig,
+                            "outputs": outputs,
+                            "lease": lease,
+                            "agent_selected": state.preferred_agent.clone().or_else(|| agents.selected.map(|a| a.omarchy_id)),
+                            "omarchy_default_agent": agents.omarchy_default,
+                            "ollama": agents.ollama,
                         }))
                     }
                     "focus.get" => {
@@ -150,12 +388,12 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
                         RpcResponse::ok(req.id, serde_json::to_value(&changed.1).unwrap_or_default())
                     }
                     "input.text" => {
-                        let Some(text) = req.params.get("text").and_then(|v| v.as_str()) else {
+                        let Some(text) = req.params.get("text").and_then(Value::as_str) else {
                             let rsp = RpcResponse::err(req.id, ERR_INVALID_PARAMS, "missing string param 'text'");
                             if write_json_line(&mut wr, &rsp).await.is_err() { break; }
                             continue;
                         };
-                        let expected_epoch = req.params.get("expected_focus_epoch").and_then(|v| v.as_u64());
+                        let expected_epoch = req.params.get("expected_focus_epoch").and_then(Value::as_u64);
                         let (changed, focus_snap) = {
                             let mut obs = state.focus.lock().await;
                             let upd = obs.poll();
@@ -174,30 +412,271 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
                             Err(e) => RpcResponse::err(req.id, e.code(), e.to_string()),
                         }
                     }
-                    "host.status" => {
-                        let outputs = list_outputs();
-                        let hypr_sig = detect_instance_signature();
-                        let agents = discover_agents();
-                        let lease = state.lease.lock().await.clone();
+                    "events.resume" => {
+                        let last_seq = req.params.get("last_seq").and_then(Value::as_i64).unwrap_or(0);
+                        let entries = state.journal.events_since(last_seq, 256).unwrap_or_default();
+                        let events: Vec<_> = entries.into_iter().map(|e| {
+                            RpcEvent::new(e.event_type, e.seq as u64, e.task_id, e.payload)
+                        }).collect();
+                        let latest_seq = events.last().map(|e| e.seq).unwrap_or(last_seq.max(0) as u64);
                         RpcResponse::ok(req.id, json!({
-                            "hyprland_instance": hypr_sig,
-                            "outputs": outputs,
-                            "lease": lease,
-                            "latest_seq": state.seq.load(Ordering::SeqCst),
-                            "agent_selected": agents.selected,
-                            "omarchy_default_agent": agents.omarchy_default,
-                            "ollama": agents.ollama,
+                            "events": events,
+                            "gap": false,
+                            "latest_seq": latest_seq,
                         }))
                     }
-                    "events.resume" => {
-                        let last_seq = req.params.get("last_seq").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let history = state.history.lock().await;
-                        let missed: Vec<_> = history.iter().filter(|e| e.seq > last_seq).cloned().collect();
-                        let gap = history.first().map(|e| last_seq > 0 && last_seq + 1 < e.seq).unwrap_or(false);
+                    "task.submit" => {
+                        let prompt = req.params.get("prompt").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                        if prompt.is_empty() {
+                            RpcResponse::err(req.id, ERR_INVALID_PARAMS, "missing non-empty 'prompt'")
+                        } else if is_session_locked() {
+                            RpcResponse::err(req.id, ERR_HOST_LOCKED, "host session is locked")
+                        } else {
+                            let client_task_id = req.params.get("client_task_id")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("ct-{}", Uuid::new_v4().simple()));
+                            let device_id = req.params.get("device_id")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| client_device_id.clone());
+                            let replace = req.params.get("replace").and_then(Value::as_bool).unwrap_or(false);
+                            let backend_override = req.params.get("backend").and_then(Value::as_str).map(str::to_string);
+
+                            // Idempotency check BEFORE busy check
+                            let new_tid = format!("t-{}", Uuid::new_v4().simple());
+                            let backend_label = backend_override.clone().or_else(|| state.preferred_agent.clone()).unwrap_or_else(|| "claude".into());
+                            match state.journal.get_or_create_task(&new_tid, &client_task_id, &device_id, &backend_label, now_ms()) {
+                                Ok((rec, false)) => {
+                                    // Duplicate client_task_id returns existing task cleanly.
+                                    RpcResponse::ok(req.id, json!({
+                                        "task_id": rec.task_id,
+                                        "client_task_id": rec.client_task_id,
+                                        "status": rec.status,
+                                        "deduplicated": true,
+                                    }))
+                                }
+                                Ok((rec, true)) => {
+                                    let active_existing = {
+                                        let slot = state.active_task.lock().await;
+                                        slot.as_ref().map(|t| t.task_id.clone())
+                                    };
+                                    if let Some(active_id) = active_existing {
+                                        if !replace {
+                                            let _ = state.journal.update_task_status(&rec.task_id, "cancelled", now_ms());
+                                            RpcResponse::err(req.id, ERR_CONFLICT, format!("busy: active task {active_id}"))
+                                        } else {
+                                            state.cancel_active_task("replaced_by_user", false).await;
+                                            let gen = state.lease.lock().await.acquire_agent(&rec.task_id);
+                                            let lease_proto = state.lease.lock().await.to_protocol_state();
+                                            state.emit("lease.changed", Some(rec.task_id.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+                                            // Note: prompt text is NOT persisted in SQLite event journal (redacted!)
+                                            state.emit("task.started", Some(rec.task_id.clone()), json!({ "backend": backend_label })).await;
+                                            match spawn_agent_task(state.clone(), rec.task_id.clone(), device_id, prompt, gen, backend_override).await {
+                                                Ok(bid) => RpcResponse::ok(req.id, json!({
+                                                    "task_id": rec.task_id,
+                                                    "status": "running",
+                                                    "lease_generation": gen,
+                                                    "backend": bid,
+                                                })),
+                                                Err(e) => RpcResponse::err(req.id, "backend_unavailable", e.to_string()),
+                                            }
+                                        }
+                                    } else {
+                                        let gen = state.lease.lock().await.acquire_agent(&rec.task_id);
+                                        let lease_proto = state.lease.lock().await.to_protocol_state();
+                                        state.emit("lease.changed", Some(rec.task_id.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+                                        state.emit("task.started", Some(rec.task_id.clone()), json!({ "backend": backend_label })).await;
+                                        match spawn_agent_task(state.clone(), rec.task_id.clone(), device_id, prompt, gen, backend_override).await {
+                                            Ok(bid) => RpcResponse::ok(req.id, json!({
+                                                "task_id": rec.task_id,
+                                                "status": "running",
+                                                "lease_generation": gen,
+                                                "backend": bid,
+                                            })),
+                                            Err(e) => RpcResponse::err(req.id, "backend_unavailable", e.to_string()),
+                                        }
+                                    }
+                                }
+                                Err(e) => RpcResponse::err(req.id, "internal", e.to_string()),
+                            }
+                        }
+                    }
+                    "task.status" => {
+                        let tid = req.params.get("task_id").and_then(Value::as_str);
+                        let task = tid.and_then(|id| state.journal.get_task(id).ok().flatten());
+                        let lease = state.lease.lock().await.to_protocol_state();
+                        RpcResponse::ok(req.id, json!({ "task": task, "lease": lease }))
+                    }
+                    "task.cancel" => {
+                        let tid = state.cancel_active_task("user_cancelled", false).await;
+                        let lease_proto = {
+                            let mut lm = state.lease.lock().await;
+                            lm.release_to_idle(tid.as_deref());
+                            lm.to_protocol_state()
+                        };
+                        state.emit("lease.changed", tid.clone(), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+                        RpcResponse::ok(req.id, json!({ "ok": true, "cancelled_task_id": tid, "lease": lease_proto }))
+                    }
+                    "task.resume" => {
+                        let active_tid = {
+                            let slot = state.active_task.lock().await;
+                            slot.as_ref().map(|t| t.task_id.clone())
+                        };
+                        if let Some(tid) = active_tid {
+                            let gen = state.lease.lock().await.acquire_agent(&tid);
+                            let lease_proto = state.lease.lock().await.to_protocol_state();
+                            let _ = state.journal.update_task_status(&tid, "running", now_ms());
+                            state.emit("lease.changed", Some(tid.clone()), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+                            state.emit("task.progress", Some(tid.clone()), json!({ "step": "resumed", "summary": "Agent resumed by user" })).await;
+                            RpcResponse::ok(req.id, json!({ "ok": true, "task_id": tid, "lease_generation": gen }))
+                        } else {
+                            RpcResponse::err(req.id, "not_found", "no paused task to resume")
+                        }
+                    }
+                    "input.takeover" => {
+                        let reason = req.params.get("reason").and_then(Value::as_str).unwrap_or("user_touch");
+                        let (new_gen, revoked_tid) = state.lease.lock().await.takeover(reason);
+                        if revoked_tid.is_some() {
+                            state.cancel_active_task("user_takeover", true).await;
+                        }
+                        let lease_proto = state.lease.lock().await.to_protocol_state();
+                        state.emit("lease.changed", revoked_tid.clone(), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
                         RpcResponse::ok(req.id, json!({
-                            "events": missed,
-                            "gap": gap,
-                            "latest_seq": state.seq.load(Ordering::SeqCst),
+                            "ok": true,
+                            "lease_generation": new_gen,
+                            "revoked_task_id": revoked_tid,
+                            "lease": lease_proto,
+                        }))
+                    }
+                    "input.release" => {
+                        let new_gen = state.lease.lock().await.release_to_idle(None);
+                        let lease_proto = state.lease.lock().await.to_protocol_state();
+                        state.emit("lease.changed", None, serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+                        RpcResponse::ok(req.id, json!({ "ok": true, "lease_generation": new_gen, "lease": lease_proto }))
+                    }
+                    "approval.respond" => {
+                        let action_id = req.params.get("action_id").and_then(Value::as_str).unwrap_or("");
+                        let task_id = req.params.get("task_id").and_then(Value::as_str).unwrap_or("");
+                        let device_id = req.params.get("device_id").and_then(Value::as_str).unwrap_or(&client_device_id);
+                        let decision_s = req.params.get("decision").and_then(Value::as_str).unwrap_or("deny");
+                        let decision = match decision_s {
+                            "approve_once" | "approve" => ApprovalDecision::ApproveOnce,
+                            _ => ApprovalDecision::Deny,
+                        };
+                        let res = state.approvals.lock().await.respond(
+                            action_id,
+                            task_id,
+                            device_id,
+                            decision,
+                            now_ms().max(0) as u64,
+                        );
+                        match res {
+                            Ok(ticket) => {
+                                let approved = decision == ApprovalDecision::ApproveOnce;
+                                let _ = state.journal.record_approval(&ticket.action_id, &ticket.task_id, &ticket.device_id, &ticket.tool, decision_s, now_ms());
+                                let waiter = state.approval_waiters.lock().await.remove(&ticket.action_id);
+                                if let Some(tx) = waiter {
+                                    let _ = tx.send(approved);
+                                }
+                                state.emit("approval.resolved", Some(ticket.task_id.clone()), json!({
+                                    "action_id": ticket.action_id,
+                                    "decision": decision_s,
+                                })).await;
+                                RpcResponse::ok(req.id, json!({ "ok": true, "approved": approved }))
+                            }
+                            Err(e) => RpcResponse::err(req.id, e.code(), e.to_string()),
+                        }
+                    }
+                    "clarification.respond" => {
+                        let task_id = req.params.get("task_id").and_then(Value::as_str).unwrap_or("").to_string();
+                        let answer = req.params.get("answer").and_then(Value::as_str).unwrap_or("").to_string();
+                        state.emit("task.progress", Some(task_id), json!({ "step": "clarified", "summary": format!("Clarification received: {answer}") })).await;
+                        RpcResponse::ok(req.id, json!({ "ok": true }))
+                    }
+                    "internal.gate_action" => {
+                        let task_id = req.params.get("task_id").and_then(Value::as_str).unwrap_or("");
+                        let lease_gen = req.params.get("lease_generation").and_then(Value::as_u64).unwrap_or(0);
+                        let tool = req.params.get("tool").and_then(Value::as_str).unwrap_or("");
+                        let args = req.params.get("args").cloned().unwrap_or_else(|| json!({}));
+                        let summary = req.params.get("summary").and_then(Value::as_str).unwrap_or(tool);
+                        let target = req.params.get("target").and_then(Value::as_str).unwrap_or("desktop");
+                        let effect = req.params.get("effect").and_then(Value::as_str).unwrap_or("desktop action");
+                        let risk_hint = req.params.get("risk_hint").and_then(Value::as_str);
+
+                        let locked = is_session_locked();
+                        let lease_check = state.lease.lock().await.validate_agent_action(task_id, lease_gen, locked);
+                        if let Err(e) = lease_check {
+                            RpcResponse::ok(req.id, json!({ "allowed": false, "reason": e.to_string() }))
+                        } else {
+                            let sensitive = { state.focus.lock().await.current().sensitive };
+                            match classify_action(tool, &args, sensitive, risk_hint) {
+                                RiskDecision::Deny => {
+                                    state.emit("task.progress", Some(task_id.into()), json!({ "step": tool, "summary": format!("Blocked unsafe action: {tool}") })).await;
+                                    RpcResponse::ok(req.id, json!({ "allowed": false, "reason": "denied_by_policy" }))
+                                }
+                                RiskDecision::Allow => {
+                                    state.emit("task.progress", Some(task_id.into()), json!({ "step": tool, "summary": summary })).await;
+                                    RpcResponse::ok(req.id, json!({ "allowed": true }))
+                                }
+                                RiskDecision::Ask => {
+                                    let dev_id = {
+                                        let slot = state.active_task.lock().await;
+                                        slot.as_ref()
+                                            .filter(|t| t.task_id == task_id)
+                                            .map(|t| t.device_id.clone())
+                                            .unwrap_or_else(|| client_device_id.clone())
+                                    };
+                                    let ticket = state.approvals.lock().await.create_ticket(
+                                        task_id,
+                                        dev_id,
+                                        tool,
+                                        summary,
+                                        target,
+                                        effect,
+                                        60_000,
+                                        now_ms().max(0) as u64,
+                                    );
+                                    let (tx, rx) = oneshot::channel();
+                                    state.approval_waiters.lock().await.insert(ticket.action_id.clone(), tx);
+                                    let _ = state.journal.update_task_status(task_id, "waiting_approval", now_ms());
+                                    state.emit("approval.requested", Some(task_id.into()), json!({
+                                        "action_id": ticket.action_id,
+                                        "task_id": ticket.task_id,
+                                        "tool": ticket.tool,
+                                        "summary": ticket.summary,
+                                        "target": ticket.target,
+                                        "effect": ticket.effect,
+                                        "expires_at_ms": ticket.expires_at_ms,
+                                    })).await;
+
+                                    let decision = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await;
+                                    let allowed = matches!(decision, Ok(Ok(true)));
+                                    // Re-validate lease after waiting for approval!
+                                    let lease_ok = state.lease.lock().await.validate_agent_action(task_id, lease_gen, is_session_locked()).is_ok();
+                                    let _ = state.journal.update_task_status(task_id, "running", now_ms());
+                                    if allowed && lease_ok {
+                                        RpcResponse::ok(req.id, json!({ "allowed": true }))
+                                    } else if !lease_ok {
+                                        RpcResponse::ok(req.id, json!({ "allowed": false, "reason": "lease_revoked_while_waiting" }))
+                                    } else {
+                                        RpcResponse::ok(req.id, json!({ "allowed": false, "reason": "user_denied_or_timeout" }))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "internal.emergency_stop" => {
+                        let cancelled = state.cancel_active_task("emergency_stop", false).await;
+                        let new_gen = state.lease.lock().await.release_to_idle(None);
+                        let lease_proto = state.lease.lock().await.to_protocol_state();
+                        state.emit("lease.changed", cancelled.clone(), serde_json::to_value(&lease_proto).unwrap_or_default()).await;
+                        RpcResponse::ok(req.id, json!({
+                            "ok": true,
+                            "cancelled_task_id": cancelled,
+                            "lease_generation": new_gen,
                         }))
                     }
                     "disconnect" => {
@@ -220,6 +699,25 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
             }
         }
     }
+
+    // 5-second disconnect watchdog: if the last RPC client disconnects while an agent holds a lease,
+    // pause the agent and revoke the lease if no client reconnects within 5 seconds.
+    if is_rpc_client {
+        let remaining = state.connected_clients.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+        if remaining == 0 {
+            let st = state.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if st.connected_clients.load(Ordering::SeqCst) == 0 {
+                    let paused = st.lease.lock().await.pause_for_disconnect();
+                    if let Some((tid, _)) = paused {
+                        tracing::info!(task_id = %tid, "disconnect watchdog paused agent after 5s");
+                        st.cancel_active_task("client_disconnected_5s", true).await;
+                    }
+                }
+            });
+        }
+    }
 }
 
 #[tokio::main]
@@ -234,6 +732,11 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let sock_path = cli.socket.unwrap_or_else(default_socket_path);
+    let state_dir = cli.state_dir.unwrap_or_else(default_state_dir);
+    let journal_path = state_dir.join("journal.sqlite");
+    let journal = JournalStore::open(&journal_path)
+        .with_context(|| format!("open journal {}", journal_path.display()))?;
+
     if let Some(parent) = sock_path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
         let mut perms = std::fs::metadata(parent)?.permissions();
@@ -250,12 +753,18 @@ async fn main() -> Result<()> {
     perms.set_mode(0o600);
     std::fs::set_permissions(&sock_path, perms)?;
 
-    tracing::info!(socket = %sock_path.display(), "orb-host listening (mode 0600)");
-    let state = Arc::new(HostState::new());
-    state.emit("host.started", None, json!({"version": env!("CARGO_PKG_VERSION")})).await;
+    let orbctl_bin = resolve_orbctl_bin();
+    tracing::info!(socket = %sock_path.display(), journal = %journal_path.display(), "orb-host listening (mode 0600)");
+    let state = Arc::new(HostState::new(
+        sock_path.clone(),
+        orbctl_bin,
+        journal,
+        cli.agent,
+        cli.allow_test_backend,
+    ));
+    state.emit("host.started", None, json!({"version": env!("CARGO_PKG_VERSION"), "phase": 3})).await;
 
-    // Lightweight background focus observer polling every 350 ms so Android receives focus.changed
-    // without blocking RPC handlers.
+    // Background focus observer polling every 350 ms so Android receives focus.changed
     {
         let st = state.clone();
         tokio::spawn(async move {

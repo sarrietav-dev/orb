@@ -5,7 +5,8 @@ use clap::{Parser, Subcommand};
 use orb_host::default_socket_path;
 use orb_host::discovery::{discover_agents, which_binary};
 use orb_host::hypr::{atspi_is_enabled, detect_instance_signature, list_outputs};
-use orb_protocol::{read_bounded_line, ProtocolError, MAX_LINE_BYTES};
+use orb_host::mcp::run_mcp_desktop;
+use orb_protocol::{read_bounded_line, write_json_line, ProtocolError, MAX_LINE_BYTES, PROTOCOL_VERSION};
 use serde_json::json;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -16,6 +17,14 @@ struct Cli {
     /// Override Unix socket path (defaults to $XDG_RUNTIME_DIR/orb/orb.sock)
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
+
+    /// Task ID when running as mediated MCP server
+    #[arg(long, global = true)]
+    task_id: Option<String>,
+
+    /// Lease generation when running as mediated MCP server
+    #[arg(long, global = true)]
+    lease_gen: Option<u64>,
 
     #[command(subcommand)]
     command: Commands,
@@ -28,6 +37,10 @@ enum Commands {
         #[arg(long)]
         stdio: bool,
     },
+    /// Run Orb's mediated desktop MCP server over stdio JSON-RPC 2.0
+    McpDesktop,
+    /// Host-level emergency stop: immediately revokes active agent lease and cancels running tasks
+    Stop,
     /// Inspect host prerequisites, Hyprland, Gliff, AT-SPI, and available Omarchy agents
     Doctor {
         #[arg(long)]
@@ -100,6 +113,30 @@ async fn run_rpc_stdio(sock_path: PathBuf) -> Result<()> {
     Ok(())
 }
 
+async fn run_emergency_stop(sock_path: PathBuf) -> Result<()> {
+    let stream = UnixStream::connect(&sock_path)
+        .await
+        .with_context(|| format!("connect to orb-host socket {}", sock_path.display()))?;
+    let (rd, mut wr) = stream.into_split();
+    let mut reader = BufReader::new(rd);
+    let req = json!({
+        "v": PROTOCOL_VERSION,
+        "id": "stop-1",
+        "method": "internal.emergency_stop",
+        "params": {}
+    });
+    write_json_line(&mut wr, &req).await?;
+    loop {
+        let line = read_bounded_line(&mut reader).await?;
+        let v: serde_json::Value = serde_json::from_str(&line)?;
+        if v.get("id").and_then(|x| x.as_str()) == Some("stop-1") {
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn run_doctor(sock_path: PathBuf, as_json: bool) -> Result<()> {
     let hypr = detect_instance_signature();
     let outputs = list_outputs();
@@ -153,7 +190,7 @@ fn run_doctor(sock_path: PathBuf, as_json: bool) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Keep stdout strictly clean for JSON-Lines RPC mode.
+    // Keep stdout strictly clean for JSON-Lines RPC and MCP stdio modes.
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -167,6 +204,12 @@ async fn main() -> Result<()> {
             anyhow::ensure!(stdio, "only --stdio transport is supported");
             run_rpc_stdio(sock_path).await
         }
+        Commands::McpDesktop => {
+            let task_id = cli.task_id.context("--task-id is required for mcp-desktop")?;
+            let lease_gen = cli.lease_gen.context("--lease-gen is required for mcp-desktop")?;
+            run_mcp_desktop(sock_path, task_id, lease_gen).await
+        }
+        Commands::Stop => run_emergency_stop(sock_path).await,
         Commands::Doctor { json } => run_doctor(sock_path, json),
     }
 }
