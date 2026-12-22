@@ -19,6 +19,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,8 +37,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
@@ -502,6 +505,20 @@ fun DesktopViewerScreen(
             }
         }
 
+        // Dismiss scrim behind hamburger button and menu card so tapping outside closes the menu
+        if (showMenu) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { showMenu = false },
+                    )
+                    .testTag("edge_menu_scrim"),
+            )
+        }
+
         // Edge menu trigger (minimal icon in top-end safe area)
         IconButton(
             onClick = { showMenu = !showMenu },
@@ -523,7 +540,7 @@ fun DesktopViewerScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = 52.dp, end = 10.dp),
+                .padding(top = 52.dp, end = 10.dp, bottom = 12.dp),
         ) {
             Surface(
                 modifier = Modifier.width(240.dp),
@@ -531,7 +548,12 @@ fun DesktopViewerScreen(
                 color = OrbColors.Surface,
                 tonalElevation = 6.dp,
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Text(hostLabel, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = OrbColors.TextPrimary)
                     if (activeAgent.isNotBlank()) {
                         Text("Agent: $activeAgent", fontSize = 11.sp, color = OrbColors.TextSecondary, fontFamily = FontFamily.Monospace)

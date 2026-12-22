@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.WindowManager
@@ -30,6 +31,7 @@ import dev.orb.gliff.SshTransportSpike
 import org.json.JSONArray
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 /**
@@ -73,6 +75,10 @@ class MainActivity : ComponentActivity() {
     private var networkSpeechAllowed = false
     private var pendingAutoSubmitTask: String? = null
     private var lastStatsLogMs: Long = 0L
+
+    private val inputTextExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "orb-input-text").apply { isDaemon = true }
+    }
 
     private val logForwarder = ClientLogForwarder { entries ->
         val ctrl = controlClient ?: return@ClientLogForwarder false
@@ -523,21 +529,48 @@ class MainActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val gc = gliffClient
         if (!showAddHost && gc != null && streamState is GliffSessionClient.StreamState.Live && orbState !is OrbStateMachine.State.Reviewing && orbState !is OrbStateMachine.State.Clarification) {
-            val evdev = GliffKeyMapper.toEvdev(event.keyCode)
-            if (evdev != null && event.keyCode != KeyEvent.KEYCODE_BACK && event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
-                when (event.action) {
-                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
-                        gc.sendKey(evdev, true)
-                    }
-                    KeyEvent.ACTION_UP -> {
-                        gc.sendKey(evdev, false)
-                        if (evdev !in listOf(GliffKeyMapper.KEY_LEFTCTRL, GliffKeyMapper.KEY_LEFTALT, GliffKeyMapper.KEY_LEFTMETA, GliffKeyMapper.KEY_LEFTSHIFT)) {
-                            modifierState.consumeLatched()
-                            modifierSnapshot = modifierState.snapshot()
+            if (event.keyCode != KeyEvent.KEYCODE_BACK && event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
+                @Suppress("DEPRECATION")
+                val chars = event.characters
+                @Suppress("DEPRECATION")
+                if (event.action == KeyEvent.ACTION_MULTIPLE && !chars.isNullOrEmpty()) {
+                    handleCommittedText(chars)
+                    return true
+                }
+                val hasNonShift = event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || modifierState.hasActiveNonShiftModifier()
+                val evdev = GliffKeyMapper.toEvdev(event.keyCode)
+                if (!hasNonShift && (evdev == null || event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD)) {
+                    val printable = RemoteImeProxyView.extractPrintableText(
+                        action = event.action,
+                        unicodeChar = event.unicodeChar,
+                        characters = chars,
+                        hasNonShiftModifier = false,
+                    )
+                    if (printable != null) {
+                        if (event.repeatCount == 0) {
+                            handleCommittedText(printable)
                         }
+                        return true
+                    }
+                    if (RemoteImeProxyView.isPrintableKeyUp(event.action, event.unicodeChar, hasNonShiftModifier = false)) {
+                        return true
                     }
                 }
-                return true
+                if (evdev != null) {
+                    when (event.action) {
+                        KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                            gc.sendKey(evdev, true)
+                        }
+                        KeyEvent.ACTION_UP -> {
+                            gc.sendKey(evdev, false)
+                            if (evdev !in listOf(GliffKeyMapper.KEY_LEFTCTRL, GliffKeyMapper.KEY_LEFTALT, GliffKeyMapper.KEY_LEFTMETA, GliffKeyMapper.KEY_LEFTSHIFT)) {
+                                modifierState.consumeLatched()
+                                modifierSnapshot = modifierState.snapshot()
+                            }
+                        }
+                    }
+                    return true
+                }
             }
         }
         return super.dispatchKeyEvent(event)
@@ -558,6 +591,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        inputTextExecutor.shutdownNow()
         logForwarder.shutdown()
         super.onDestroy()
     }
@@ -625,10 +659,11 @@ class MainActivity : ComponentActivity() {
         val ctrl = controlClient
         val epoch = if (focusEpoch > 0L) focusEpoch else null
         if (ctrl != null) {
-            thread(start = true, isDaemon = true, name = "orb-input-text") {
+            inputTextExecutor.execute {
                 try {
                     ctrl.inputText(text, epoch)
                 } catch (e: OrbControlClient.OrbRpcException) {
+                    logForwarder.warn("IME", "input.text error code=${e.code} bytes=${text.toByteArray(Charsets.UTF_8).size}")
                     if (e.code == "xwayland_non_ascii_unsupported") {
                         runOnUiThread { noticeMessage = "Non-ASCII text blocked on XWayland window (prevents corruption)" }
                     } else if (e.code == "host_locked") {
@@ -636,7 +671,9 @@ class MainActivity : ComponentActivity() {
                     } else if (e.code == "stale_focus") {
                         runOnUiThread { noticeMessage = "Focus changed before typing" }
                     }
-                } catch (_: Exception) {}
+                } catch (t: Throwable) {
+                    logForwarder.warn("IME", "input.text failed: ${t.javaClass.simpleName}")
+                }
             }
         } else if (text.length == 1 && text[0].code in 32..126) {
             val ch = text[0].uppercaseChar()
