@@ -7,7 +7,11 @@
 
 use anyhow::{Context, Result};
 use orb_protocol::{read_bounded_line, write_json_line, PROTOCOL_VERSION};
-use orb_tools::{detect_instance_signature, inject_text, is_session_locked, list_outputs, query_active_window, query_json, resolve_hypr_env, FocusObserver};
+use orb_tools::{
+    detect_instance_signature, inject_text, is_session_locked, list_outputs, list_windows,
+    parse_key_chord, query_active_window, query_json, resolve_hypr_env, resolve_window_selector,
+    send_key_chord, FocusObserver,
+};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -27,7 +31,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "desktop_state",
-            "description": "Inspect Hyprland monitors, active workspace, active window, and focus metadata.",
+            "description": "Inspect Hyprland monitors, active workspace, active window, focus metadata, and all open windows (address, class, title, workspace_id).",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -47,12 +51,17 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "open_app",
-            "description": "Open an allowlisted desktop app by name (no raw shell).",
+            "description": "Open an allowlisted desktop app by name (brave, chromium, firefox, foot, kitty, alacritty, ghostty, nautilus, code, etc. — no raw shell).",
             "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] }
         },
         {
+            "name": "open_url",
+            "description": "Open an http(s):// URL in a new tab in the default browser via omarchy-launch-browser. To navigate inside an already-open tab instead of opening a new tab, use focus_window + key_chord('Ctrl+L') + type_text + key_chord('Return').",
+            "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"] }
+        },
+        {
             "name": "focus_window",
-            "description": "Focus a Hyprland window by address or class.",
+            "description": "Focus a Hyprland window by address:0x..., class:..., or app/title substring (e.g. 'brave' or 'brave-browser').",
             "inputSchema": { "type": "object", "properties": { "window": { "type": "string" } }, "required": ["window"] }
         },
         {
@@ -62,22 +71,22 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "click",
-            "description": "Move pointer and click at logical desktop coordinates.",
+            "description": "Unavailable without a Wayland virtual pointer; returns an error if called.",
             "inputSchema": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "button": { "type": "string" } }, "required": ["x", "y"] }
         },
         {
             "name": "double_click",
-            "description": "Double-click at logical desktop coordinates.",
+            "description": "Unavailable without a Wayland virtual pointer; returns an error if called.",
             "inputSchema": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"] }
         },
         {
             "name": "scroll",
-            "description": "Scroll pointer wheel vertically.",
+            "description": "Unavailable without a Wayland virtual pointer; returns an error if called.",
             "inputSchema": { "type": "object", "properties": { "delta": { "type": "number" } }, "required": ["delta"] }
         },
         {
             "name": "drag",
-            "description": "Drag from (x1,y1) to (x2,y2).",
+            "description": "Unavailable without a Wayland virtual pointer; returns an error if called.",
             "inputSchema": { "type": "object", "properties": { "x1": { "type": "number" }, "y1": { "type": "number" }, "x2": { "type": "number" }, "y2": { "type": "number" } }, "required": ["x1","y1","x2","y2"] }
         },
         {
@@ -87,12 +96,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "key_chord",
-            "description": "Send a keyboard chord (e.g. Ctrl+C, Super+Q). Destructive chords trigger user approval.",
+            "description": "Send a keyboard chord via wtype (e.g. Ctrl+L, Ctrl+T, Return, Super+Q). Destructive chords trigger user approval.",
             "inputSchema": { "type": "object", "properties": { "chord": { "type": "string" }, "summary": { "type": "string" }, "target": { "type": "string" }, "effect": { "type": "string" }, "risk": { "type": "string" } }, "required": ["chord"] }
         },
         {
             "name": "verify_state",
-            "description": "Re-read active Hyprland window/workspace state to confirm an action.",
+            "description": "Re-read active Hyprland window/workspace state and all open windows to confirm an action.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -178,7 +187,11 @@ fn dispatch_lua(expr: &str) -> Result<String> {
     if !out.status.success() {
         anyhow::bail!("hyprctl failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !stdout.is_empty() && !stdout.eq_ignore_ascii_case("ok") {
+        anyhow::bail!("hyprctl dispatch returned error: {stdout}");
+    }
+    Ok(stdout)
 }
 
 fn execute_tool(name: &str, args: &Value) -> Result<Value> {
@@ -187,11 +200,13 @@ fn execute_tool(name: &str, args: &Value) -> Result<Value> {
             let outputs = list_outputs();
             let ws = query_json("activeworkspace").unwrap_or(Value::Null);
             let win = query_active_window();
+            let windows = list_windows();
             Ok(json!({
                 "locked": is_session_locked(),
                 "outputs": outputs,
                 "active_workspace": ws,
                 "active_window": win,
+                "windows": windows,
             }))
         }
         "accessible_ui" | "focused_editable" => {
@@ -231,31 +246,69 @@ fn execute_tool(name: &str, args: &Value) -> Result<Value> {
         "focus_window" => {
             let w = args.get("window").and_then(Value::as_str).unwrap_or("");
             anyhow::ensure!(!w.is_empty(), "missing window selector");
-            dispatch_lua(&format!("hl.dsp.focus({{ window = \"{}\" }})", lua_escape(w)))?;
-            Ok(json!({ "ok": true, "window": w }))
+            let windows = list_windows();
+            let active_ws_id = query_json("activeworkspace")
+                .and_then(|v| v.get("id").and_then(Value::as_i64));
+            let resolved = resolve_window_selector(w, &windows, active_ws_id).ok_or_else(|| {
+                let available: Vec<String> = windows
+                    .iter()
+                    .map(|win| format!("{} (ws {}, {})", win.class, win.workspace_id, win.address))
+                    .collect();
+                anyhow::anyhow!("window '{w}' not found. Open windows: {}", available.join(", "))
+            })?;
+            dispatch_lua(&format!("hl.dsp.focus({{ window = \"{}\" }})", lua_escape(&resolved)))?;
+            Ok(json!({ "ok": true, "window": w, "resolved": resolved }))
         }
         "open_app" => {
             let app = args.get("app").and_then(Value::as_str).unwrap_or("");
             const ALLOWED_APPS: &[&str] = &[
-                "foot", "kitty", "alacritty", "ghostty", "chromium", "firefox",
-                "nautilus", "gnome-calculator", "qalculate-gtk", "code", "omarchy-launch-browser",
+                "foot", "kitty", "alacritty", "ghostty",
+                "brave", "brave-browser", "chromium", "firefox", "zen-browser", "google-chrome-stable",
+                "nautilus", "gnome-calculator", "qalculate-gtk", "code", "obsidian",
+                "spotify", "spotifast", "omarchy-launch-browser",
             ];
             let app_l = app.to_ascii_lowercase();
             anyhow::ensure!(
                 ALLOWED_APPS.contains(&app_l.as_str()),
                 "app '{app}' is not in Orb's safe allowlist"
             );
-            dispatch_lua(&format!("hl.dsp.exec_cmd(\"{}\")", lua_escape(&app_l)))?;
-            Ok(json!({ "ok": true, "app": app_l }))
+            let bin = match app_l.as_str() {
+                "brave-browser" => "brave",
+                other => other,
+            };
+            dispatch_lua(&format!("hl.dsp.exec_cmd(\"{}\")", lua_escape(bin)))?;
+            Ok(json!({ "ok": true, "app": bin }))
         }
-        "click" | "double_click" => {
-            let x = args.get("x").and_then(Value::as_f64).unwrap_or(0.0).round() as i64;
-            let y = args.get("y").and_then(Value::as_f64).unwrap_or(0.0).round() as i64;
-            dispatch_lua(&format!("hl.dsp.cursor.move({{ x = {x}, y = {y} }})"))?;
-            Ok(json!({ "ok": true, "x": x, "y": y, "action": name }))
+        "open_url" => {
+            let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
+            anyhow::ensure!(
+                (url.starts_with("http://") || url.starts_with("https://"))
+                    && !url.chars().any(|c| c.is_whitespace() || c.is_control()),
+                "invalid URL: must start with http:// or https:// with no whitespace"
+            );
+            let env = resolve_hypr_env();
+            let mut cmd = Command::new("omarchy-launch-browser");
+            cmd.arg(url)
+                .env("XDG_RUNTIME_DIR", &env.xdg_runtime_dir)
+                .env("WAYLAND_DISPLAY", &env.wayland_display)
+                .env("DBUS_SESSION_BUS_ADDRESS", &env.dbus_session_bus_address)
+                .stdin(Stdio::null());
+            if let Some(sig) = &env.instance_signature {
+                cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
+            }
+            let out = cmd.output().context("run omarchy-launch-browser")?;
+            if !out.status.success() {
+                anyhow::bail!(
+                    "omarchy-launch-browser failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(json!({ "ok": true, "url": url }))
         }
-        "scroll" | "drag" => {
-            Ok(json!({ "ok": true, "action": name, "args": args }))
+        "click" | "double_click" | "scroll" | "drag" => {
+            anyhow::bail!(
+                "{name} is not available without a Wayland virtual pointer; use focus_window, switch_workspace, key_chord, type_text, open_app, or open_url instead"
+            );
         }
         "type_text" => {
             let text = args.get("text").and_then(Value::as_str).unwrap_or("");
@@ -266,7 +319,14 @@ fn execute_tool(name: &str, args: &Value) -> Result<Value> {
         }
         "key_chord" => {
             let chord = args.get("chord").and_then(Value::as_str).unwrap_or("");
-            Ok(json!({ "ok": true, "chord": chord, "dispatched": true }))
+            let (mods, key) = parse_key_chord(chord)?;
+            if mods == ["logo"] && (key == "q" || key == "w") {
+                dispatch_lua("hl.dsp.window.close()")?;
+                Ok(json!({ "ok": true, "chord": chord, "dispatched": true, "via": "hyprland" }))
+            } else {
+                send_key_chord(chord, is_session_locked())?;
+                Ok(json!({ "ok": true, "chord": chord, "dispatched": true, "via": "wtype" }))
+            }
         }
         other => anyhow::bail!("unknown tool: {other}"),
     }

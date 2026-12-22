@@ -716,7 +716,27 @@ async fn handle_client(stream: UnixStream, state: Arc<HostState>) {
                         } else {
                             let sensitive = { state.focus.lock().await.current().sensitive };
                             let risk = classify_action(tool, &args, sensitive, risk_hint);
-                            tracing::info!(task_id = %task_id, lease_gen, tool = %tool, ?risk, sensitive, "gate_action classified");
+                            let detail = match tool {
+                                "switch_workspace" => format!("workspace={}", args.get("workspace").and_then(Value::as_str).unwrap_or("")),
+                                "focus_window" => format!("window={}", args.get("window").and_then(Value::as_str).unwrap_or("")),
+                                "open_app" => format!("app={}", args.get("app").and_then(Value::as_str).unwrap_or("")),
+                                "key_chord" => format!("chord={}", args.get("chord").and_then(Value::as_str).unwrap_or("")),
+                                "open_url" => {
+                                    let raw = args.get("url").and_then(Value::as_str).unwrap_or("");
+                                    let origin = raw
+                                        .find("://")
+                                        .map(|idx| {
+                                            let after = idx + 3;
+                                            let end = raw[after..].find(['/', '?', '#']).map(|p| after + p).unwrap_or(raw.len());
+                                            &raw[..end]
+                                        })
+                                        .unwrap_or("invalid");
+                                    format!("url={origin}")
+                                }
+                                "type_text" => format!("bytes={}", args.get("text").and_then(Value::as_str).map(str::len).unwrap_or(0)),
+                                _ => "-".to_string(),
+                            };
+                            tracing::info!(task_id = %task_id, lease_gen, tool = %tool, detail = %detail, ?risk, sensitive, "gate_action classified");
                             match risk {
                                 RiskDecision::Deny => {
                                     state.emit("task.progress", Some(task_id.into()), json!({ "step": tool, "summary": format!("Blocked unsafe action: {tool}") })).await;

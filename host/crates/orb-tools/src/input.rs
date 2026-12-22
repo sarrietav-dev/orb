@@ -17,6 +17,8 @@ pub enum InputError {
     TextTooLarge,
     #[error("xwayland_non_ascii_unsupported: refusing to send non-ASCII via wtype to XWayland window '{app_id}'")]
     XWaylandNonAsciiUnsupported { app_id: String },
+    #[error("invalid key chord: {0}")]
+    InvalidKeyChord(String),
     #[error("wtype failed: {0}")]
     WtypeFailed(String),
 }
@@ -29,6 +31,7 @@ impl InputError {
             InputError::EmptyText => "invalid_params",
             InputError::TextTooLarge => "invalid_params",
             InputError::XWaylandNonAsciiUnsupported { .. } => "xwayland_non_ascii_unsupported",
+            InputError::InvalidKeyChord(_) => "invalid_params",
             InputError::WtypeFailed(_) => "input_failed",
         }
     }
@@ -98,6 +101,115 @@ pub fn inject_text(
     Ok(())
 }
 
+/// Parses a chord string (e.g. `"Ctrl+L"`, `"Ctrl+Shift+T"`, `"Enter"`) into
+/// `(wtype_modifiers, xkbcommon_keysym)`.
+pub fn parse_key_chord(chord: &str) -> Result<(Vec<&'static str>, String), InputError> {
+    let trimmed = chord.trim();
+    if trimmed.is_empty() {
+        return Err(InputError::InvalidKeyChord("empty chord".into()));
+    }
+    let parts: Vec<&str> = trimmed
+        .split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err(InputError::InvalidKeyChord(chord.into()));
+    }
+
+    let mut mods = Vec::with_capacity(parts.len().saturating_sub(1));
+    for m in &parts[..parts.len() - 1] {
+        let mapped = match m.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "ctrl",
+            "shift" => "shift",
+            "alt" | "mod1" => "alt",
+            "altgr" => "altgr",
+            "super" | "meta" | "win" | "logo" | "mod4" => "logo",
+            other => {
+                return Err(InputError::InvalidKeyChord(format!(
+                    "unknown modifier '{other}' in '{chord}'"
+                )));
+            }
+        };
+        if !mods.contains(&mapped) {
+            mods.push(mapped);
+        }
+    }
+
+    let raw_key = parts[parts.len() - 1];
+    let key_l = raw_key.to_ascii_lowercase();
+    let keysym = match key_l.as_str() {
+        "enter" | "return" => "Return".to_string(),
+        "esc" | "escape" => "Escape".to_string(),
+        "tab" => "Tab".to_string(),
+        "backspace" | "bksp" => "BackSpace".to_string(),
+        "delete" | "del" => "Delete".to_string(),
+        "space" => "space".to_string(),
+        "up" => "Up".to_string(),
+        "down" => "Down".to_string(),
+        "left" => "Left".to_string(),
+        "right" => "Right".to_string(),
+        "home" => "Home".to_string(),
+        "end" => "End".to_string(),
+        "pageup" | "pgup" => "Prior".to_string(),
+        "pagedown" | "pgdn" => "Next".to_string(),
+        "insert" | "ins" => "Insert".to_string(),
+        "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12" => {
+            key_l.to_ascii_uppercase()
+        }
+        "/" => "slash".to_string(),
+        "." => "period".to_string(),
+        "," => "comma".to_string(),
+        "-" => "minus".to_string(),
+        "=" => "equal".to_string(),
+        "[" => "bracketleft".to_string(),
+        "]" => "bracketright".to_string(),
+        s if s.len() == 1 && s.bytes().all(|b| b.is_ascii_alphanumeric()) => s.to_string(),
+        other => {
+            return Err(InputError::InvalidKeyChord(format!(
+                "unsupported key '{other}' in '{chord}'"
+            )));
+        }
+    };
+
+    Ok((mods, keysym))
+}
+
+/// Sends a keyboard chord via `wtype` with explicit argument array (no shell).
+pub fn send_key_chord(chord: &str, locked: bool) -> Result<(Vec<&'static str>, String), InputError> {
+    if locked {
+        return Err(InputError::HostLocked);
+    }
+    let (mods, key) = parse_key_chord(chord)?;
+    let env = resolve_hypr_env();
+
+    let mut cmd = Command::new("wtype");
+    for m in &mods {
+        cmd.arg("-M").arg(m);
+    }
+    cmd.arg("-k").arg(&key);
+    for m in mods.iter().rev() {
+        cmd.arg("-m").arg(m);
+    }
+
+    let out = cmd
+        .env("XDG_RUNTIME_DIR", &env.xdg_runtime_dir)
+        .env("WAYLAND_DISPLAY", &env.wayland_display)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| InputError::WtypeFailed(e.to_string()))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(InputError::WtypeFailed(if stderr.is_empty() {
+            format!("exit {}", out.status)
+        } else {
+            stderr
+        }));
+    }
+    Ok((mods, key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +271,20 @@ mod tests {
             validate_text_request(&big, None, &wayland_focus(1), false).unwrap_err(),
             InputError::TextTooLarge
         );
+    }
+
+    #[test]
+    fn parses_valid_and_rejects_invalid_key_chords() {
+        assert_eq!(parse_key_chord("Ctrl+L").unwrap(), (vec!["ctrl"], "l".into()));
+        assert_eq!(parse_key_chord("Enter").unwrap(), (vec![], "Return".into()));
+        assert_eq!(parse_key_chord("Ctrl+Shift+T").unwrap(), (vec!["ctrl", "shift"], "t".into()));
+        assert_eq!(parse_key_chord("Alt+Left").unwrap(), (vec!["alt"], "Left".into()));
+        assert_eq!(parse_key_chord("Super+Q").unwrap(), (vec!["logo"], "q".into()));
+        assert_eq!(parse_key_chord("F5").unwrap(), (vec![], "F5".into()));
+        assert_eq!(parse_key_chord("Ctrl+/").unwrap(), (vec!["ctrl"], "slash".into()));
+
+        assert_eq!(parse_key_chord("").unwrap_err().code(), "invalid_params");
+        assert_eq!(parse_key_chord("Hyper+X").unwrap_err().code(), "invalid_params");
+        assert_eq!(parse_key_chord("Ctrl+UnknownKey").unwrap_err().code(), "invalid_params");
     }
 }
