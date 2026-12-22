@@ -46,7 +46,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// View recent Android client diagnostic logs sent via the "Send Logs to Host" toggle
+    /// View Android client logs and/or orb-host service logs (`--host`, `--all`, `--follow`)
     Logs {
         #[arg(long, default_value_t = 50)]
         tail: usize,
@@ -54,6 +54,12 @@ enum Commands {
         state_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+        #[arg(long)]
+        host: bool,
+        #[arg(long)]
+        all: bool,
+        #[arg(short, long)]
+        follow: bool,
     },
 }
 
@@ -207,7 +213,25 @@ fn default_state_dir() -> PathBuf {
     PathBuf::from(home).join(".local/state/orb")
 }
 
-fn run_logs(state_dir: PathBuf, tail: usize, as_json: bool) -> Result<()> {
+fn run_logs(state_dir: PathBuf, tail: usize, as_json: bool, host: bool, all: bool, follow: bool) -> Result<()> {
+    if follow {
+        let status = std::process::Command::new("journalctl")
+            .args(["--user", "-u", "orb-host.service", "-n", &tail.to_string(), "-f", "--no-pager"])
+            .status()
+            .context("run journalctl -f")?;
+        anyhow::ensure!(status.success(), "journalctl exited with {status}");
+        return Ok(());
+    }
+    if host || all {
+        println!("=== orb-host.service journal (last {tail}) ===");
+        let _ = std::process::Command::new("journalctl")
+            .args(["--user", "-u", "orb-host.service", "-n", &tail.to_string(), "--no-pager"])
+            .status();
+        if host && !all {
+            return Ok(());
+        }
+        println!("=== Android client logs (last {tail}) ===");
+    }
     let path = state_dir.join("client-logs.jsonl");
     if !path.exists() {
         println!("No client logs yet at {} (enable 'Send Logs to Host' in the Orb edge menu).", path.display());
@@ -256,8 +280,8 @@ async fn main() -> Result<()> {
         }
         Commands::Stop => run_emergency_stop(sock_path).await,
         Commands::Doctor { json } => run_doctor(sock_path, json),
-        Commands::Logs { tail, state_dir, json } => {
-            run_logs(state_dir.unwrap_or_else(default_state_dir), tail, json)
+        Commands::Logs { tail, state_dir, json, host, all, follow } => {
+            run_logs(state_dir.unwrap_or_else(default_state_dir), tail, json, host, all, follow)
         }
     }
 }

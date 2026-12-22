@@ -298,31 +298,39 @@ pub async fn run_mcp_desktop(sock_path: PathBuf, task_id: String, lease_gen: u64
         }
 
         let response = match method {
-            "initialize" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "orb-desktop-mcp", "version": env!("CARGO_PKG_VERSION") }
-                }
-            }),
-            "tools/list" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": { "tools": tool_definitions() }
-            }),
+            "initialize" => {
+                tracing::debug!(task_id = %task_id, lease_gen, "mcp initialize");
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": { "tools": {} },
+                        "serverInfo": { "name": "orb-desktop-mcp", "version": env!("CARGO_PKG_VERSION") }
+                    }
+                })
+            }
+            "tools/list" => {
+                tracing::debug!(task_id = %task_id, "mcp tools/list");
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tools": tool_definitions() }
+                })
+            }
             "tools/call" => {
                 let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
                 // Gate EVERY mutating action through orb-host lease + approval policy!
                 let is_readonly = READ_ONLY_TOOLS.contains(&tool_name);
+                tracing::info!(task_id = %task_id, lease_gen, tool = %tool_name, is_readonly, "mcp tools/call");
                 if !is_readonly {
                     match gate_action(&sock_path, &task_id, lease_gen, tool_name, &tool_args).await {
                         Ok(gate_rsp) => {
                             if let Some(err) = gate_rsp.get("error").filter(|e| !e.is_null()) {
                                 let msg = err.get("message").and_then(Value::as_str).unwrap_or("denied by host gate");
+                                tracing::warn!(task_id = %task_id, tool = %tool_name, reason = %msg, "mcp gate error");
                                 let err_out = json!({
                                     "jsonrpc": "2.0",
                                     "id": id,
@@ -373,21 +381,27 @@ pub async fn run_mcp_desktop(sock_path: PathBuf, task_id: String, lease_gen: u64
                 }
 
                 match execute_tool(tool_name, &tool_args) {
-                    Ok(val) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{ "type": "text", "text": serde_json::to_string(&val)? }]
-                        }
-                    }),
-                    Err(e) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "isError": true,
-                            "content": [{ "type": "text", "text": e.to_string() }]
-                        }
-                    }),
+                    Ok(val) => {
+                        tracing::debug!(task_id = %task_id, tool = %tool_name, "mcp tool ok");
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": serde_json::to_string(&val)? }]
+                            }
+                        })
+                    }
+                    Err(e) => {
+                        tracing::warn!(task_id = %task_id, tool = %tool_name, error = %e, "mcp tool failed");
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "isError": true,
+                                "content": [{ "type": "text", "text": e.to_string() }]
+                            }
+                        })
+                    }
                 }
             }
             other => json!({
