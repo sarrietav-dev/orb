@@ -278,6 +278,7 @@ dependencies = [
  "clap",
  "libc",
  "orb-protocol",
+ "orb-tools",
  "serde",
  "serde_json",
  "tokio",
@@ -294,6 +295,18 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "orb-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "orb-protocol",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]

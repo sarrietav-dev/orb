@@ -44,7 +44,7 @@ async fn run_rpc_stdio(sock_path: PathBuf) -> Result<()> {
     let mut stdin_reader = BufReader::new(tokio::io::stdin());
     let mut stdout = tokio::io::stdout();
 
-    let to_sock = tokio::spawn(async move {
+    let mut to_sock = tokio::spawn(async move {
         loop {
             match read_bounded_line(&mut stdin_reader).await {
                 Ok(line) => {
@@ -61,13 +61,16 @@ async fn run_rpc_stdio(sock_path: PathBuf) -> Result<()> {
                         break;
                     }
                 }
-                Err(ProtocolError::Eof) => break,
+                Err(ProtocolError::Eof) => {
+                    let _ = sock_wr.shutdown().await;
+                    break;
+                }
                 Err(_) => break,
             }
         }
     });
 
-    let to_stdout = tokio::spawn(async move {
+    let mut to_stdout = tokio::spawn(async move {
         loop {
             match read_bounded_line(&mut sock_reader).await {
                 Ok(line) => {
@@ -87,8 +90,12 @@ async fn run_rpc_stdio(sock_path: PathBuf) -> Result<()> {
     });
 
     tokio::select! {
-        _ = to_sock => {}
-        _ = to_stdout => {}
+        _ = &mut to_stdout => {
+            to_sock.abort();
+        }
+        _ = &mut to_sock => {
+            let _ = to_stdout.await;
+        }
     }
     Ok(())
 }

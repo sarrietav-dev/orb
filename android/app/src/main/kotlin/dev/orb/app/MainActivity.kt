@@ -1,6 +1,8 @@
 package dev.orb.app
 
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -9,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import dev.orb.control.OrbControlClient
+import dev.orb.gliff.GliffKeyMapper
 import dev.orb.gliff.GliffSessionClient
 import dev.orb.gliff.KeyStoreCredentialStore
 import dev.orb.gliff.SshTransportSpike
@@ -18,10 +21,12 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
- * Phase 1 screen-first MainActivity:
- * - Returning user connects directly to last selected host/output (no dashboard/chat).
- * - First launch displays Add Computer with explicit SSH host-key fingerprint verification.
- * - Stops video decoding on ON_STOP for battery hygiene.
+ * Phase 2 screen-first MainActivity:
+ * - Direct touch/mouse/scroll/pinch-zoom/trackpad manual control over Gliff.
+ * - Focus-aware soft keyboard: auto-opens ONLY on user click within 1.2s + fresh `editable` focus.
+ *   Never auto-opens on `unknown` terminals/Neovim or during agent work.
+ * - Single-commit Unicode text via `orbctl input.text`, sticky modifiers with auto-release safety,
+ *   and hardware/Bluetooth keyboard passthrough via `GliffKeyMapper`.
  */
 class MainActivity : ComponentActivity() {
     private lateinit var store: KeyStoreCredentialStore
@@ -35,6 +40,18 @@ class MainActivity : ComponentActivity() {
     private var selectedOutput by mutableStateOf("auto")
     private var onboardingError by mutableStateOf<String?>(null)
 
+    private var focusEpoch: Long = 0L
+    private var focusState: String = "unknown"
+    private var sensitiveFocus by mutableStateOf(false)
+    private var keyboardVisible by mutableStateOf(false)
+    private var noticeMessage by mutableStateOf<String?>(null)
+    private var lastUserDesktopClickMs: Long = 0L
+    private var modifierSnapshot by mutableStateOf<Map<ModifierKey, StickyKeyState>>(emptyMap())
+
+    private val modifierState = ModifierState { evdev, pressed ->
+        gliffClient?.sendKey(evdev, pressed)
+    }
+
     @Volatile
     private var currentSurface: Surface? = null
     private var sshConn: SshTransportSpike.DualChannelConnection? = null
@@ -46,6 +63,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         store = KeyStoreCredentialStore(this)
+        modifierSnapshot = modifierState.snapshot()
+
+        if (intent.getBooleanExtra("openKeyboard", false)) {
+            keyboardVisible = true
+        }
 
         // Optional intent launch for reproducible QA (still enforces strict SHA-256 pinning!)
         val intentHost = intent.getStringExtra("host")
@@ -101,6 +123,10 @@ class MainActivity : ComponentActivity() {
                         stats = stats,
                         outputs = outputs,
                         selectedOutput = selectedOutput,
+                        sensitiveFocus = sensitiveFocus,
+                        keyboardVisible = keyboardVisible,
+                        noticeMessage = noticeMessage,
+                        modifierStates = modifierSnapshot,
                         onSurfaceReady = { surface ->
                             currentSurface = surface
                             connectSession(prof, surface)
@@ -123,20 +149,75 @@ class MainActivity : ComponentActivity() {
                             currentSurface?.let { connectSession(updated, it) }
                         },
                         onOrbClick = {
-                            // Phase 3 wires voice capture here; Phase 1 stays read-only stream viewer.
+                            // Phase 3 wires voice capture here; Phase 2 keeps quick manual keyboard toggle.
+                            updateKeyboardVisible(!keyboardVisible)
                         },
                         onSwitchHost = {
                             teardownSession()
                             showAddHost = true
                         },
+                        onPointerMotion = { x, y -> gliffClient?.sendPointerMotion(x, y) },
+                        onPointerButton = { b, p -> gliffClient?.sendPointerButton(b, p) },
+                        onPointerAxis = { axis, value, discrete -> gliffClient?.sendPointerAxis(axis, value, discrete) },
+                        onUserDesktopClick = {
+                            lastUserDesktopClickMs = SystemClock.uptimeMillis()
+                            // Strict auto-IME: check focus via host only if not already open.
+                            val ctrl = controlClient
+                            if (ctrl != null) {
+                                thread(start = true, isDaemon = true, name = "orb-focus-check") {
+                                    runCatching { ctrl.focusGet() }.onSuccess { f ->
+                                        runOnUiThread { applyFocusUpdate(f.optLong("epoch"), f.optString("state", "unknown"), f.optBoolean("sensitive", false)) }
+                                    }
+                                }
+                            }
+                        },
+                        onUserDesktopTouch = { true },
+                        onSetKeyboardVisible = { visible -> updateKeyboardVisible(visible) },
+                        onCommitText = { text -> handleCommittedText(text) },
+                        onKeyTap = { evdev -> sendKeyTap(evdev) },
+                        onToggleModifier = { mod ->
+                            modifierState.toggle(mod)
+                            modifierSnapshot = modifierState.snapshot()
+                        },
+                        onSendChord = { mods, target ->
+                            modifierState.sendChord(mods, target)
+                            modifierSnapshot = modifierState.snapshot()
+                        },
+                        onClearNotice = { noticeMessage = null },
                     )
                 }
             }
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Hardware / Bluetooth keyboard passthrough when viewing live desktop.
+        val gc = gliffClient
+        if (!showAddHost && gc != null && streamState is GliffSessionClient.StreamState.Live) {
+            val evdev = GliffKeyMapper.toEvdev(event.keyCode)
+            if (evdev != null && event.keyCode != KeyEvent.KEYCODE_BACK && event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                        gc.sendKey(evdev, true)
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        gc.sendKey(evdev, false)
+                        if (evdev !in listOf(GliffKeyMapper.KEY_LEFTCTRL, GliffKeyMapper.KEY_LEFTALT, GliffKeyMapper.KEY_LEFTMETA, GliffKeyMapper.KEY_LEFTSHIFT)) {
+                            modifierState.consumeLatched()
+                            modifierSnapshot = modifierState.snapshot()
+                        }
+                    }
+                }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onStop() {
         super.onStop()
+        releaseModifiersSafe()
+        keyboardVisible = false
         teardownSession()
     }
 
@@ -146,6 +227,79 @@ class MainActivity : ComponentActivity() {
         val surf = currentSurface
         if (!showAddHost && prof != null && surf != null && gliffClient == null) {
             connectSession(prof, surf)
+        }
+    }
+
+    private fun updateKeyboardVisible(visible: Boolean) {
+        if (!visible) {
+            releaseModifiersSafe()
+        }
+        keyboardVisible = visible
+    }
+
+    private fun releaseModifiersSafe() {
+        modifierState.releaseAll()
+        modifierSnapshot = modifierState.snapshot()
+    }
+
+    private fun sendKeyTap(evdev: Long) {
+        val gc = gliffClient ?: return
+        gc.sendKey(evdev, true)
+        gc.sendKey(evdev, false)
+        modifierState.consumeLatched()
+        modifierSnapshot = modifierState.snapshot()
+    }
+
+    private fun handleCommittedText(text: String) {
+        if (text.isEmpty()) return
+        // If a non-Shift modifier (Ctrl/Alt/Super) is latched/locked, route single ASCII char as key chord.
+        if (modifierState.hasActiveNonShiftModifier() && text.length == 1) {
+            val ch = text[0].uppercaseChar()
+            val keyCode = KeyEvent.keyCodeFromString("KEYCODE_$ch")
+            val evdev = if (keyCode != KeyEvent.KEYCODE_UNKNOWN) GliffKeyMapper.toEvdev(keyCode) else null
+            if (evdev != null) {
+                sendKeyTap(evdev)
+                return
+            }
+        }
+        val ctrl = controlClient
+        val epoch = if (focusEpoch > 0L) focusEpoch else null
+        if (ctrl != null) {
+            thread(start = true, isDaemon = true, name = "orb-input-text") {
+                try {
+                    ctrl.inputText(text, epoch)
+                } catch (e: OrbControlClient.OrbRpcException) {
+                    if (e.code == "xwayland_non_ascii_unsupported") {
+                        runOnUiThread {
+                            noticeMessage = "Non-ASCII text blocked on XWayland window (prevents corruption)"
+                        }
+                    } else if (e.code == "host_locked") {
+                        runOnUiThread { noticeMessage = "Host screen is locked" }
+                    } else if (e.code == "stale_focus") {
+                        runOnUiThread { noticeMessage = "Focus changed before typing" }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        } else if (text.length == 1 && text[0].code in 32..126) {
+            // Fallback single ASCII if control RPC isn't installed
+            val ch = text[0].uppercaseChar()
+            val kc = KeyEvent.keyCodeFromString("KEYCODE_$ch")
+            GliffKeyMapper.toEvdev(kc)?.let { sendKeyTap(it) }
+        }
+    }
+
+    private fun applyFocusUpdate(epoch: Long, state: String, sensitive: Boolean) {
+        val epochChanged = epoch != focusEpoch
+        focusEpoch = epoch
+        focusState = state
+        sensitiveFocus = sensitive
+        if (epochChanged) {
+            releaseModifiersSafe()
+        }
+        val recentUserClick = (SystemClock.uptimeMillis() - lastUserDesktopClickMs) <= 1200L
+        if (recentUserClick && state == "editable" && !keyboardVisible) {
+            keyboardVisible = true
         }
     }
 
@@ -172,13 +326,20 @@ class MainActivity : ComponentActivity() {
                 }
                 sshConn = conn
 
-                // Channel 2: Orb control RPC (non-fatal in Phase 1 if orb-host is not running yet)
+                // Channel 2: Orb control RPC (focus observer + safe text injection)
                 try {
                     val ctrlCmd = conn.openExec("orbctl rpc --stdio")
                     val ctrl = OrbControlClient(
                         input = ctrlCmd.inputStream,
                         output = ctrlCmd.outputStream,
-                        onEvent = {},
+                        onEvent = { ev ->
+                            if (ev.event == "focus.changed" && attempt == connectAttemptId) {
+                                val ep = ev.data.optLong("epoch", 0L)
+                                val st = ev.data.optString("state", "unknown")
+                                val sens = ev.data.optBoolean("sensitive", false)
+                                runOnUiThread { applyFocusUpdate(ep, st, sens) }
+                            }
+                        },
                     )
                     controlClient = ctrl
                     val helloRes = ctrl.hello("android-" + android.os.Build.MODEL)
@@ -186,6 +347,13 @@ class MainActivity : ComponentActivity() {
                     if (outArr != null) {
                         val names = List(outArr.length()) { outArr.getJSONObject(it).optString("name") }.filter { it.isNotBlank() }
                         runOnUiThread { outputs = names }
+                    }
+                    helloRes.optJSONObject("focus")?.let { f ->
+                        runOnUiThread {
+                            focusEpoch = f.optLong("epoch", 0L)
+                            focusState = f.optString("state", "unknown")
+                            sensitiveFocus = f.optBoolean("sensitive", false)
+                        }
                     }
                 } catch (_: Exception) {
                     // Stream viewer remains usable even when orb-host isn't installed yet.
@@ -198,7 +366,15 @@ class MainActivity : ComponentActivity() {
                     command = gliffCmd,
                     surface = surface,
                     onState = { st ->
-                        if (attempt == connectAttemptId) runOnUiThread { streamState = st }
+                        if (attempt == connectAttemptId) {
+                            runOnUiThread {
+                                streamState = st
+                                if (st is GliffSessionClient.StreamState.Disconnected) {
+                                    releaseModifiersSafe()
+                                    keyboardVisible = false
+                                }
+                            }
+                        }
                     },
                     onStreamConfig = {},
                     onCursorPos = { c ->
@@ -213,6 +389,7 @@ class MainActivity : ComponentActivity() {
             } catch (t: Throwable) {
                 if (attempt == connectAttemptId) {
                     runOnUiThread {
+                        releaseModifiersSafe()
                         streamState = GliffSessionClient.StreamState.Disconnected(
                             reason = t.message ?: t.javaClass.simpleName,
                             fatal = t.javaClass.simpleName.contains("Transport"),
@@ -225,6 +402,7 @@ class MainActivity : ComponentActivity() {
 
     private fun teardownSession() {
         connectAttemptId++
+        releaseModifiersSafe()
         try { gliffClient?.close() } catch (_: Exception) {}
         gliffClient = null
         try { controlClient?.close() } catch (_: Exception) {}

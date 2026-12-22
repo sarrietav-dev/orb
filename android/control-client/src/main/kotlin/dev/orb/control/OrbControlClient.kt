@@ -142,6 +142,16 @@ class OrbControlClient(
     fun eventsResume(sinceSeq: Long = lastSeq): JSONObject =
         call("events.resume", JSONObject().put("last_seq", sinceSeq))
 
+    fun focusGet(): JSONObject = call("focus.get")
+
+    fun inputText(text: String, expectedFocusEpoch: Long? = null): JSONObject {
+        val params = JSONObject().put("text", text)
+        if (expectedFocusEpoch != null) {
+            params.put("expected_focus_epoch", expectedFocusEpoch)
+        }
+        return call("input.text", params)
+    }
+
     override fun close() {
         try {
             if (!closed.get()) {

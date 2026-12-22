@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/orb-protocol",
+    "crates/orb-tools",
     "crates/orb-host",
 ]
 
@@ -22,3 +23,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 orb-protocol = { path = "crates/orb-protocol" }
+orb-tools = { path = "crates/orb-tools" }

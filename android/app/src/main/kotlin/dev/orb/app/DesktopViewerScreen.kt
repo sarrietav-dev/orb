@@ -3,35 +3,34 @@ package dev.orb.app
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.SurfaceTexture
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
-import android.graphics.SurfaceTexture
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -51,16 +50,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -73,8 +77,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.orb.gliff.DesktopTransform
+import dev.orb.gliff.GliffCborCodec
+import dev.orb.gliff.GliffKeyMapper
 import dev.orb.gliff.GliffSessionClient
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 enum class OrbCorner { BottomEnd, BottomStart, TopEnd, TopStart }
@@ -87,16 +95,32 @@ fun DesktopViewerScreen(
     stats: GliffSessionClient.StreamStats?,
     outputs: List<String>,
     selectedOutput: String,
-    onSurfaceReady: (android.view.Surface) -> Unit,
+    sensitiveFocus: Boolean,
+    keyboardVisible: Boolean,
+    noticeMessage: String?,
+    modifierStates: Map<ModifierKey, StickyKeyState>,
+    onSurfaceReady: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     onReconnect: () -> Unit,
     onDisconnect: () -> Unit,
     onSelectOutput: (String) -> Unit,
     onOrbClick: () -> Unit,
     onSwitchHost: () -> Unit,
+    onPointerMotion: (Double, Double) -> Unit,
+    onPointerButton: (Long, Boolean) -> Unit,
+    onPointerAxis: (GliffCborCodec.Axis, Double, Int?) -> Unit,
+    onUserDesktopClick: () -> Unit,
+    onUserDesktopTouch: () -> Boolean,
+    onSetKeyboardVisible: (Boolean) -> Unit,
+    onCommitText: (String) -> Unit,
+    onKeyTap: (Long) -> Unit,
+    onToggleModifier: (ModifierKey) -> Unit,
+    onSendChord: (List<Long>, Long) -> Unit,
+    onClearNotice: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val config = LocalConfiguration.current
+    val scope = rememberCoroutineScope()
     val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
     val cornerKey = if (isLandscape) "orb_corner_land" else "orb_corner_port"
     val prefs = remember { ctx.getSharedPreferences("orb_ui_prefs", Context.MODE_PRIVATE) }
@@ -110,11 +134,38 @@ fun DesktopViewerScreen(
 
     var showMenu by remember { mutableStateOf(false) }
     var showDebugStats by remember { mutableStateOf(false) }
+    var trackpadMode by remember { mutableStateOf(prefs.getBoolean("trackpad_mode", false)) }
     var showTransientPill by remember { mutableStateOf(true) }
+    var dragActive by remember { mutableStateOf(false) }
     var transform by remember {
         mutableStateOf(DesktopTransform(1080f, 1920f, 1904, 1072, 992))
     }
-    var statusTick by remember { mutableIntStateOf(0) }
+    var imeProxyRef by remember { mutableStateOf<RemoteImeProxyView?>(null) }
+
+    val latestStreamState = remember { mutableStateOf(streamState) }
+    latestStreamState.value = streamState
+    val latestTrackpad = remember { mutableStateOf(trackpadMode) }
+    latestTrackpad.value = trackpadMode
+    val latestTransform = remember { mutableStateOf(transform) }
+    latestTransform.value = transform
+
+    val gestureController = remember {
+        DesktopGestureController(
+            getTransform = { latestTransform.value },
+            setTransform = { next ->
+                latestTransform.value = next
+                transform = next
+            },
+            isLive = { latestStreamState.value is GliffSessionClient.StreamState.Live },
+            isTrackpadMode = { latestTrackpad.value },
+            onUserDesktopTouch = onUserDesktopTouch,
+            onPointerMotion = onPointerMotion,
+            onPointerButton = onPointerButton,
+            onPointerAxis = onPointerAxis,
+            onDesktopUserClick = onUserDesktopClick,
+            onDragStateChanged = { dragActive = it },
+        )
+    }
 
     LaunchedEffect(streamState) {
         showTransientPill = true
@@ -122,6 +173,27 @@ fun DesktopViewerScreen(
             transform = transform.copy(streamWidth = streamState.width, streamHeight = streamState.height)
             delay(2500)
             showTransientPill = false
+        } else {
+            gestureController.cancelActiveDrag()
+        }
+    }
+
+    // Show or hide soft keyboard cleanly through the app-owned RemoteImeProxyView
+    LaunchedEffect(keyboardVisible, imeProxyRef) {
+        val proxy = imeProxyRef ?: return@LaunchedEffect
+        val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return@LaunchedEffect
+        if (keyboardVisible) {
+            proxy.requestFocus()
+            imm.showSoftInput(proxy, InputMethodManager.SHOW_IMPLICIT)
+        } else {
+            imm.hideSoftInputFromWindow(proxy.windowToken, 0)
+        }
+    }
+
+    LaunchedEffect(noticeMessage) {
+        if (noticeMessage != null) {
+            delay(4000)
+            onClearNotice()
         }
     }
 
@@ -143,26 +215,63 @@ fun DesktopViewerScreen(
         val videoX = videoRect.left.roundToInt()
         val videoY = videoRect.top.roundToInt()
 
-        // Gesture layer (pinch zoom + pan + double-tap reset; Phase 1 read-only)
+        // Hidden focusable IME proxy anchored inside the activity hierarchy (never an OS IME service)
+        AndroidView(
+            modifier = Modifier
+                .size(1.dp)
+                .testTag("remote_ime_proxy"),
+            factory = { context ->
+                RemoteImeProxyView(context).apply {
+                    onTextCommitted = { text -> onCommitText(text) }
+                    onDeleteBackward = { count -> repeat(count) { onKeyTap(GliffKeyMapper.KEY_BACKSPACE) } }
+                    onEditorEnter = { onKeyTap(GliffKeyMapper.KEY_ENTER) }
+                }.also { imeProxyRef = it }
+            },
+            update = { view ->
+                view.sensitiveContext = sensitiveFocus
+            },
+        )
+
+        // Interactive desktop video surface + manual gesture layer
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        if (zoom != 1f || transform.zoom > 1f) {
-                            transform = transform.withZoomPan(
-                                transform.zoom * zoom,
-                                transform.panX + pan.x,
-                                transform.panY + pan.y,
-                            )
+                    var longPressJob: Job? = null
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            val now = SystemClock.uptimeMillis()
+                            val ptrs = pressed.map {
+                                DesktopGestureController.Ptr(it.id.value, it.position.x, it.position.y)
+                            }
+                            when {
+                                event.changes.any { it.pressed && !it.previousPressed } && pressed.size == 1 -> {
+                                    gestureController.onGestureStart(ptrs, now)
+                                    longPressJob?.cancel()
+                                    longPressJob = scope.launch {
+                                        delay(490)
+                                        gestureController.onLongPressTick(SystemClock.uptimeMillis())
+                                    }
+                                }
+                                event.changes.any { it.pressed && !it.previousPressed } && pressed.size >= 2 -> {
+                                    longPressJob?.cancel()
+                                    gestureController.onGestureMove(ptrs, now)
+                                }
+                                pressed.isNotEmpty() -> {
+                                    gestureController.onGestureMove(ptrs, now)
+                                }
+                                else -> {
+                                    longPressJob?.cancel()
+                                    gestureController.onGestureEnd(now)
+                                }
+                            }
+                            event.changes.forEach { it.consume() }
                         }
                     }
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = { transform = transform.reset() })
                 },
         ) {
-            // Native TextureView fitted to video aspect ratio & zoom/pan (composites cleanly in Compose)
             if (videoRect.width > 0f && videoRect.height > 0f) {
                 AndroidView(
                     modifier = Modifier
@@ -212,6 +321,45 @@ fun DesktopViewerScreen(
                         },
                     )
                 }
+            }
+        }
+
+        // Subtle drag-active pill when holding left button via long-press+drag
+        AnimatedVisibility(
+            visible = dragActive,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(top = 42.dp),
+        ) {
+            Surface(shape = RoundedCornerShape(999.dp), color = OrbColors.Accent) {
+                Text(
+                    "Dragging — release to drop",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF0B0D12),
+                )
+            }
+        }
+
+        // Transient notice pill (e.g. XWayland non-ASCII warning)
+        AnimatedVisibility(
+            visible = noticeMessage != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(top = 44.dp),
+        ) {
+            Surface(shape = RoundedCornerShape(10.dp), color = Color(0xEE2B1E14)) {
+                Text(
+                    noticeMessage ?: "",
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    fontSize = 11.sp,
+                    color = OrbColors.Warning,
+                )
             }
         }
 
@@ -304,7 +452,7 @@ fun DesktopViewerScreen(
 
         // Edge menu trigger (minimal icon in top-end safe area)
         IconButton(
-            onClick = { showMenu = !showMenu; statusTick++ },
+            onClick = { showMenu = !showMenu },
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
@@ -326,15 +474,32 @@ fun DesktopViewerScreen(
                 .padding(top = 52.dp, end = 10.dp),
         ) {
             Surface(
-                modifier = Modifier.width(230.dp),
+                modifier = Modifier.width(240.dp),
                 shape = RoundedCornerShape(14.dp),
                 color = OrbColors.Surface,
                 tonalElevation = 6.dp,
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(hostLabel, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = OrbColors.TextPrimary)
+                    TextButton(onClick = { showMenu = false; onSetKeyboardVisible(!keyboardVisible) }) {
+                        Text(if (keyboardVisible) "Hide Keyboard" else "Show Keyboard", color = OrbColors.Accent)
+                    }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Trackpad Mode", fontSize = 12.sp, color = OrbColors.TextPrimary, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = trackpadMode,
+                            onCheckedChange = {
+                                trackpadMode = it
+                                prefs.edit().putBoolean("trackpad_mode", it).apply()
+                            },
+                        )
+                    }
                     if (outputs.isNotEmpty()) {
-                        Text("Output", fontSize = 11.sp, color = OrbColors.TextSecondary)
+                        Text("Output", fontSize = 11.sp, color = OrbColors.TextSecondary, modifier = Modifier.padding(horizontal = 8.dp))
                         outputs.forEach { outName ->
                             TextButton(
                                 onClick = { showMenu = false; onSelectOutput(outName) },
@@ -382,77 +547,95 @@ fun DesktopViewerScreen(
             }
         }
 
-        // Persistent floating Orb (56 dp touch target / 28 dp radius, snaps to safe corners, never clicks through)
-        val orbAlign = when (corner) {
-            OrbCorner.BottomEnd -> Alignment.BottomEnd
-            OrbCorner.BottomStart -> Alignment.BottomStart
-            OrbCorner.TopEnd -> Alignment.TopEnd
-            OrbCorner.TopStart -> Alignment.TopStart
-        }
-        Box(
-            modifier = Modifier
-                .align(orbAlign)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(16.dp)
-                .offset { IntOffset(dragOffsetX.roundToInt(), dragOffsetY.roundToInt()) }
-                .size(56.dp)
-                .shadow(10.dp, CircleShape)
-                .clip(CircleShape)
-                .background(OrbColors.Accent)
-                .testTag("floating_orb")
-                .pointerInput(cornerKey) {
-                    detectDragGestures(
-                        onDragEnd = {
-                            val cx = when (corner) {
-                                OrbCorner.BottomEnd, OrbCorner.TopEnd -> vwPx + dragOffsetX
-                                OrbCorner.BottomStart, OrbCorner.TopStart -> dragOffsetX
-                            }
-                            val cy = when (corner) {
-                                OrbCorner.BottomEnd, OrbCorner.BottomStart -> vhPx + dragOffsetY
-                                OrbCorner.TopEnd, OrbCorner.TopStart -> dragOffsetY
-                            }
-                            val isRight = cx > vwPx / 2f
-                            val isBottom = cy > vhPx / 2f
-                            corner = when {
-                                isBottom && isRight -> OrbCorner.BottomEnd
-                                isBottom && !isRight -> OrbCorner.BottomStart
-                                !isBottom && isRight -> OrbCorner.TopEnd
-                                else -> OrbCorner.TopStart
-                            }
-                            prefs.edit().putString(cornerKey, corner.name).apply()
-                            dragOffsetX = 0f
-                            dragOffsetY = 0f
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            dragOffsetX += dragAmount.x
-                            dragOffsetY += dragAmount.y
-                        },
+        // Keyboard accessory strip pinned above IME / safeDrawing when keyboard is active
+        if (keyboardVisible) {
+            KeyboardAccessoryStrip(
+                modifierStates = modifierStates,
+                onToggleModifier = onToggleModifier,
+                onTapKey = onKeyTap,
+                onSendChord = onSendChord,
+                onHideKeyboard = { onSetKeyboardVisible(false) },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing
+                            .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                            .union(WindowInsets.ime),
+                    ),
+            )
+        } else {
+            // Persistent floating Orb (hidden while soft keyboard strip owns bottom edge; snaps to corners)
+            val orbAlign = when (corner) {
+                OrbCorner.BottomEnd -> Alignment.BottomEnd
+                OrbCorner.BottomStart -> Alignment.BottomStart
+                OrbCorner.TopEnd -> Alignment.TopEnd
+                OrbCorner.TopStart -> Alignment.TopStart
+            }
+            Box(
+                modifier = Modifier
+                    .align(orbAlign)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(16.dp)
+                    .offset { IntOffset(dragOffsetX.roundToInt(), dragOffsetY.roundToInt()) }
+                    .size(56.dp)
+                    .shadow(10.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(OrbColors.Accent)
+                    .testTag("floating_orb")
+                    .pointerInput(cornerKey) {
+                        detectDragGestures(
+                            onDragEnd = {
+                                val cx = when (corner) {
+                                    OrbCorner.BottomEnd, OrbCorner.TopEnd -> vwPx + dragOffsetX
+                                    OrbCorner.BottomStart, OrbCorner.TopStart -> dragOffsetX
+                                }
+                                val cy = when (corner) {
+                                    OrbCorner.BottomEnd, OrbCorner.BottomStart -> vhPx + dragOffsetY
+                                    OrbCorner.TopEnd, OrbCorner.TopStart -> dragOffsetY
+                                }
+                                val isRight = cx > vwPx / 2f
+                                val isBottom = cy > vhPx / 2f
+                                corner = when {
+                                    isBottom && isRight -> OrbCorner.BottomEnd
+                                    isBottom && !isRight -> OrbCorner.BottomStart
+                                    !isBottom && isRight -> OrbCorner.TopEnd
+                                    else -> OrbCorner.TopStart
+                                }
+                                prefs.edit().putString(cornerKey, corner.name).apply()
+                                dragOffsetX = 0f
+                                dragOffsetY = 0f
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffsetX += dragAmount.x
+                                dragOffsetY += dragAmount.y
+                            },
+                        )
+                    }
+                    .clickable { onOrbClick() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.size(24.dp)) {
+                    val ink = Color(0xFF0B0D12)
+                    val sw = size.width * 0.095f
+                    drawRoundRect(
+                        color = ink,
+                        topLeft = Offset(size.width * 0.34f, size.height * 0.14f),
+                        size = Size(size.width * 0.32f, size.height * 0.44f),
+                        cornerRadius = CornerRadius(size.width * 0.16f, size.width * 0.16f),
                     )
+                    drawArc(
+                        color = ink,
+                        startAngle = 0f,
+                        sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = Offset(size.width * 0.20f, size.height * 0.34f),
+                        size = Size(size.width * 0.60f, size.height * 0.38f),
+                        style = Stroke(width = sw, cap = StrokeCap.Round),
+                    )
+                    drawLine(ink, Offset(size.width * 0.50f, size.height * 0.72f), Offset(size.width * 0.50f, size.height * 0.87f), sw, cap = StrokeCap.Round)
+                    drawLine(ink, Offset(size.width * 0.34f, size.height * 0.87f), Offset(size.width * 0.66f, size.height * 0.87f), sw, cap = StrokeCap.Round)
                 }
-                .clickable { onOrbClick() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(modifier = Modifier.size(24.dp)) {
-                val ink = Color(0xFF0B0D12)
-                val sw = size.width * 0.095f
-                drawRoundRect(
-                    color = ink,
-                    topLeft = Offset(size.width * 0.34f, size.height * 0.14f),
-                    size = Size(size.width * 0.32f, size.height * 0.44f),
-                    cornerRadius = CornerRadius(size.width * 0.16f, size.width * 0.16f),
-                )
-                drawArc(
-                    color = ink,
-                    startAngle = 0f,
-                    sweepAngle = 180f,
-                    useCenter = false,
-                    topLeft = Offset(size.width * 0.20f, size.height * 0.34f),
-                    size = Size(size.width * 0.60f, size.height * 0.38f),
-                    style = Stroke(width = sw, cap = StrokeCap.Round),
-                )
-                drawLine(ink, Offset(size.width * 0.50f, size.height * 0.72f), Offset(size.width * 0.50f, size.height * 0.87f), sw, cap = StrokeCap.Round)
-                drawLine(ink, Offset(size.width * 0.34f, size.height * 0.87f), Offset(size.width * 0.66f, size.height * 0.87f), sw, cap = StrokeCap.Round)
             }
         }
     }
