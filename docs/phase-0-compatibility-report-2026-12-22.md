@@ -22,6 +22,7 @@
 | **Omarchy AT-SPI focus observer** | PARTIAL | Live Omarchy host (workspace 9, `org.a11y.Status.IsEnabled=<false>`) | GTK3 (`GTK_A11Y=atspi`, `NO_AT_BRIDGE=0`) exposed `role: "text", focused: true, editable: true` even with `IsEnabled=false`. Qt6 (`QT_ACCESSIBILITY=1`), Chromium (`--force-renderer-accessibility`), `foot`, and `foot + nvim` did **not** register on AT-SPI while global `IsEnabled=false` (confirming safe `unknown` fallback for terminals). |
 | **Omarchy `wtype` Unicode injection** | PARTIAL | Live Omarchy host (workspace 9) | GTK3 Wayland & Qt6 Wayland: **EXACT MATCH** for `hola ñ á é í ó ú ü Ñ ¿¡`. **GTK3 XWayland (`xwayland: true`): BROKEN** — corrupted to `1234546474849404-4=`. |
 | **Android `RemoteImeProxyView` + `SurfaceView` + orb overlay** | PASS | Android 36 `medium_phone` emulator (`ImeVideoSurfaceAndroidTest`) | `SurfaceView` created, floating orb tap did not leak through (`surfaceTaps == 0`), Spanish `n->ñ` & `a->á` emitted exactly once with zero intermediate composing commits, Backspace/Enter and password `EditorInfo` flags passed. |
+| **Multi-agent strategies (`claude`, `pi`, `codex`, `ACP`)** | PASS / PARTIAL | Live Omarchy host (`host/src/spikes/multi-agent-spike.ts`) | **Claude `2.1.353`**: 5/5 PASS (`--tools ""`, MCP PNG vision, `--resume`, `734 ms` abort). **ACP `v1`**: 3/3 `initialize` PASS (`opencode`, `copilot`, `agy`). **Pi `1.10.0`**: RPC `get_state` PASS (`pi auth check` returned `not_ready` here). **Codex `0.179.0`**: `app-server` init PASS (`exec` failed due to `opencode-go/gpt-6-luna` on ChatGPT auth). Full matrix: [agent-strategies.md](agent-strategies.md). |
 | **Physical Samsung hardware / Samsung Keyboard / Tailscale / HW AVC** | PENDING | Not attached during Phase 0 | Must be validated on physical Samsung Android device over real Wi-Fi LAN and Tailscale before declaring Phase 1/2 production sign-off. |
 
 ---
@@ -64,9 +65,11 @@
 cd tests/gliff-fixtures && cargo test
 cargo run -- capture-live ../../protocol/fixtures/gliff HDMI-A-1 15
 
-# 2. OpenCode v2.6.6 spikes (isolated OPENCODE_CONFIG_DIR)
+# 2. OpenCode v2.6.6 & multi-agent strategy spikes (isolated configs)
+cd host && bun run src/agents/discovery.ts
 cd host && bun run src/spikes/opencode-spike.ts
 cd host && bun run src/spikes/opencode-image-spike.ts
+cd host && bun run src/spikes/multi-agent-spike.ts
 
 # 3. Hypruse & Omarchy focus/input/visible-click matrix (workspace 9, restores original)
 /usr/bin/python3 tests/spikes/omarchy-focus-input-spike.py

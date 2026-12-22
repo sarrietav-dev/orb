@@ -45,3 +45,13 @@ All decisions below are grounded in empirical Phase 0 evidence captured on **202
 ## ADR-006: App-Owned `RemoteImeProxyView` + `SurfaceView` + JDK 21 Toolchain Pin
 - **Decision**: Do not build an Android IME service. Host a focusable app-owned `View` (`RemoteImeProxyView`) returning a custom `BaseInputConnection` with a bounded local composing buffer, single-commit semantics, and password `EditorInfo` flags (`TYPE_TEXT_VARIATION_PASSWORD | IME_FLAG_NO_PERSONALIZED_LEARNING | IME_FLAG_NO_EXTRACT_UI`). Layer a Compose floating orb over `SurfaceView` obeying `WindowInsets.safeDrawing.union(WindowInsets.ime)`. Pin `java = "21.0.2"` in `.mise.toml` (system default is JDK 27, which is incompatible with AGP `8.8.2`).
 - **Evidence**: Verified in `ImeVideoSurfaceAndroidTest` on Android 36 emulator (`SurfaceView` created, orb taps never leaked to `SurfaceView`, Spanish `n->ñ` and `a->á` emitted exactly once with zero intermediate composing commits, Backspace/Enter and password flags verified).
+
+## ADR-007: Pluggable `AgentBackend` Strategy with Omarchy Discovery & Unified MCP Gating
+- **Decision**: Replace the OpenCode-only host assumption with a pluggable `AgentBackend` interface (`host/src/agents/types.ts`) and Omarchy-aware discovery (`host/src/agents/discovery.ts`) mapping all 23 `omarchy default agent` IDs to 5 adapter families: `claude`, `opencode`, `codex`, `pi` (universal Omarchy baseline, incl. `local`), and generic `acp`. Enforce lease checks, cancellation, and risky-action approvals inside Orb's mediated MCP server (`orb-desktop-mcp`) rather than relying on each agent's own approval API.
+- **Evidence**:
+  - `pi` (`1.10.0`) is the only agent guaranteed installed on every Omarchy system (base package).
+  - `claude 2.1.353` passed 5/5 end-to-end checks (`--tools ""`, `--strict-mcp-config`, inline MCP PNG vision, `--resume`, `734 ms` SIGTERM abort).
+  - `opencode v2.6.6` passed end-to-end (`OPENCODE_CONFIG_DIR`, Code Mode MCP, `3 ms` interrupt ack, permission API, inline & file PNG vision).
+  - `opencode acp`, `copilot --acp`, and `agy acp` all passed ACP `protocolVersion: 1` `initialize` advertising `loadSession: true`, `promptCapabilities.image: true`, and `mcpCapabilities.http: true`.
+  - `pi --mode rpc` passed `get_state` (auth-gated on this host: `pi auth check` returned `not_ready`), and `codex app-server` passed `initialize` (prefer `app-server` over `exec --json`, which rejects interactive approvals).
+- **Consequences**: Host discovery checks **both** binary presence and auth/model readiness (respecting `omarchy-agent-account-home` for `claude`/`codex`/`grok`), and Android stays completely agnostic to which backend runs on Omarchy. See [agent-strategies.md](agent-strategies.md).

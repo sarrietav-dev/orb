@@ -8,6 +8,7 @@ Phase 0 technical validation spikes are complete. **Do not start Phase 1+ until 
 
 Key documents:
 - [Phase 0 Compatibility Report (2026-12-22)](docs/phase-0-compatibility-report-2026-12-22.md)
+- [Multi-Agent Discovery & Strategies (Omarchy)](docs/agent-strategies.md)
 - [Architectural Decisions (ADRs)](docs/architectural-decisions.md)
 - [Dependency Pins](docs/dependency-pins.md)
 - [OpenCode v2.6.6 Contract](protocol/opencode-v2.6.6-contract.md)

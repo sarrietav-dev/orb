@@ -1,0 +1,313 @@
+{
+  "timestamp": "2026-12-22T05:46:05.023Z",
+  "strategies": {
+    "pi": {
+      "strategy": "pi",
+      "version": "1.10.0",
+      "user_config_untouched": true,
+      "mcp_list": null,
+      "get_state": {
+        "success": true,
+        "sessionId": "01a29c49-1661-7791-a05f-c86cb774fb98",
+        "model": "opencode-go/claude-haiku-5-5",
+        "error": null
+      },
+      "ping_tool_test": null,
+      "tool_restriction_test": null,
+      "image_inline_mcp_test": null,
+      "abort_flow_test": null,
+      "event_types": [],
+      "error": "pi timeout after 45000ms (stderr=)"
+    },
+    "claude": {
+      "strategy": "claude",
+      "version": "2.1.353",
+      "user_config_untouched": true,
+      "ping_tool_test": {
+        "ok": true,
+        "session_id": "3dc01d10-1518-44ca-9338-7865c63b61cc",
+        "reply": "ORB_SPIKE_OK:alpha42",
+        "tools": [
+          {
+            "status": "called",
+            "name": "mcp__orb_spike__orb_ping_tool"
+          },
+          {
+            "status": "result",
+            "isError": false,
+            "preview": "[{\"type\":\"text\",\"text\":\"ORB_SPIKE_OK:alpha42\"}]"
+          }
+        ],
+        "stderr": ""
+      },
+      "tool_restriction_test": {
+        "ok": true,
+        "reply": "NO_BUILTIN_TOOLS",
+        "tools": []
+      },
+      "session_resume_test": {
+        "ok": true,
+        "reply": "alpha42"
+      },
+      "image_inline_mcp_test": {
+        "ok": true,
+        "saw_red_and_blue": true,
+        "reply": "The background is a saturated royal blue, roughly #1E40E8. The center is a solid square, not a circle, in a vivid red, roughly #E81C1C. These hex values are visual estimates. I can't read exact pixel values from the image.",
+        "tools": [
+          {
+            "status": "called",
+            "name": "mcp__orb_spike__orb_image_tool"
+          },
+          {
+            "status": "result",
+            "isError": false,
+            "preview": "[{\"type\":\"text\",\"text\":\"Image attached. Describe what shape and colors you see.\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgA"
+          }
+        ]
+      },
+      "abort_flow_test": {
+        "ok": true,
+        "signal": null,
+        "code": 143,
+        "exit_ms": 734
+      },
+      "event_types": [
+        "assistant",
+        "rate_limit_event",
+        "result",
+        "system",
+        "user"
+      ],
+      "error": null
+    },
+    "codex": {
+      "strategy": "codex",
+      "version": "0.179.0",
+      "user_config_untouched": true,
+      "app_server_init": {
+        "id": 1,
+        "result": {
+          "userAgent": "orb-spike/0.179.0 (Arch Linux Rolling Release; x86_64) herdr/0.9.5 (orb-spike; 0.1.0)",
+          "codexHome": "/home/sebas/.codex",
+          "platformFamily": "unix",
+          "platformOs": "linux"
+        }
+      },
+      "exec_ping_test": {
+        "code": 1,
+        "threadId": "01a29c49-fbe0-78c3-9187-6305d9925ad2",
+        "evTypes": [
+          "error",
+          "thread.started",
+          "turn.failed",
+          "turn.started"
+        ],
+        "ok": false,
+        "sample": "{\"type\":\"thread.started\",\"thread_id\":\"01a29c49-fbe0-78c3-9187-6305d9925ad2\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"error\",\"message\":\"The 'opencode-go/gpt-6-luna' model is not supported when using Codex with a ChatGPT account.\"}\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"The 'opencode-go/gpt-6-luna' model is not supported when using Codex with a ChatGPT account.\"}}\n",
+        "stderr": "Reading additional input from stdin. Close stdin to start the turn.\nWARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.\n- To review requests yourself, run this turn from the TUI.\n- To change the th"
+      },
+      "exec_image_test": {
+        "code": 1,
+        "ok": false,
+        "saw_red_and_blue": false,
+        "last_msg": ""
+      },
+      "event_types": [
+        "error",
+        "thread.started",
+        "turn.failed",
+        "turn.started"
+      ],
+      "error": null
+    }
+  },
+  "acp_probes": [
+    {
+      "name": "opencode",
+      "command": "opencode acp",
+      "ok": true,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": 1,
+          "agentCapabilities": {
+            "loadSession": true,
+            "mcpCapabilities": {
+              "http": true,
+              "sse": false
+            },
+            "promptCapabilities": {
+              "embeddedContext": true,
+              "image": true
+            },
+            "sessionCapabilities": {
+              "additionalDirectories": {},
+              "close": {},
+              "delete": {},
+              "fork": {},
+              "list": {},
+              "resume": {}
+            },
+            "_meta": {
+              "opencode/child-session-updates": true
+            }
+          },
+          "authMethods": [
+            {
+              "description": "Run `opencode auth login` in the terminal",
+              "name": "Login with opencode",
+              "id": "opencode-login"
+            }
+          ],
+          "_meta": {
+            "steering": {
+              "supported": true
+            }
+          },
+          "agentInfo": {
+            "name": "OpenCode",
+            "version": "2.6.6"
+          }
+        }
+      }
+    },
+    {
+      "name": "copilot",
+      "command": "copilot --acp",
+      "ok": true,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": 1,
+          "agentCapabilities": {
+            "auth": {
+              "logout": {}
+            },
+            "loadSession": true,
+            "mcpCapabilities": {
+              "http": true,
+              "sse": true
+            },
+            "promptCapabilities": {
+              "image": true,
+              "audio": false,
+              "embeddedContext": true
+            },
+            "sessionCapabilities": {
+              "close": {},
+              "list": {}
+            }
+          },
+          "agentInfo": {
+            "name": "Copilot",
+            "title": "Copilot",
+            "version": "1.0.129"
+          },
+          "authMethods": [
+            {
+              "id": "copilot-login",
+              "name": "Log in with Copilot CLI",
+              "description": "Run `copilot login` in the terminal",
+              "_meta": {
+                "terminal-auth": {
+                  "command": "/usr/lib/github-copilot-cli/copilot",
+                  "args": [
+                    "login"
+                  ],
+                  "label": "Copilot Login"
+                }
+              }
+            }
+          ],
+          "_meta": {
+            "steering": {
+              "supported": true
+            },
+            "github.com/copilot": {
+              "approveReadOnlyShellCommands": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "agy",
+      "command": "agy acp",
+      "ok": true,
+      "response": {
+        "jsonrpc": "2.0",
+        "result": {
+          "protocolVersion": 1,
+          "agentCapabilities": {
+            "loadSession": true,
+            "load_session": true,
+            "promptCapabilities": {
+              "image": true,
+              "audio": true,
+              "embeddedContext": true
+            },
+            "sessionCapabilities": {
+              "resume": {},
+              "close": {},
+              "load": {},
+              "list": {},
+              "additionalDirectories": {},
+              "fork": {}
+            },
+            "session_capabilities": {
+              "resume": {},
+              "close": {},
+              "load": {},
+              "list": {},
+              "additionalDirectories": {},
+              "fork": {}
+            },
+            "mcpCapabilities": {
+              "http": true
+            },
+            "mcp_capabilities": {
+              "http": true
+            },
+            "auth": {
+              "logout": {}
+            },
+            "_meta": {
+              "antigravity": {
+                "tier": true,
+                "systemPrompt": {
+                  "append": true
+                },
+                "autoReview": true,
+                "turnUsage": true
+              }
+            }
+          },
+          "agentInfo": {
+            "name": "Antigravity ACP Server",
+            "version": "1.6.1"
+          },
+          "authMethods": [
+            {
+              "id": "oauth-personal",
+              "name": "Continue with Google",
+              "description": "Log in with your Google account"
+            },
+            {
+              "id": "gemini-api-key",
+              "name": "Gemini API key",
+              "description": "Use an API key with Gemini Developer API"
+            },
+            {
+              "id": "agent-platform",
+              "name": "Gemini Enterprise Agent Platform",
+              "description": "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials"
+            }
+          ]
+        },
+        "id": 1
+      }
+    }
+  ]
+}
